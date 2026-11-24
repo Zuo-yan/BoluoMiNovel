@@ -54,6 +54,17 @@ class BookRepository @Inject constructor(
     fun observeChapter(id: String): Flow<ChapterEntity?> = chapterDao.observeById(id)
 
     suspend fun getBook(id: String): BookEntity? = bookDao.getById(id)
+    internal suspend fun prepareBookForReading(id: String) {
+        val book = bookDao.getById(id) ?: return
+        if (book.id.startsWith("file:") && book.sourcePath.isBlank()) {
+            error("请在书架重新导入原书文件，以恢复这本书的正文。")
+        }
+        if (book.sourceType == BookSourceType.BOLUOBAO && id.startsWith("sf:") &&
+            !chapterDao.hasRemoteChapters(id)) {
+            sfLibrary.openBook(id.removePrefix("sf:"))
+        }
+    }
+
     suspend fun getChapters(bookId: String): List<ChapterEntity> =
         normalizeChaptersOrder(chapterDao.getByBook(bookId))
     suspend fun getChapter(id: String): ChapterEntity? = chapterDao.getById(id)
@@ -164,7 +175,64 @@ class BookRepository @Inject constructor(
             database.outlineDiscussionDao().deleteByBook(bookId)
             database.chapterSummaryDao().deleteByBook(bookId)
             database.ragVectorCacheDao().deleteByBook(bookId)
+            database.creationProjectDao().clearLinkedBook(bookId)
             bookDao.delete(bookId)
+        }
+    }
+
+    /** 从零创作一键建书入书架，生成原创书籍与第一章并直接打通阅读器与续写工作台 */
+    suspend fun createOriginalBook(
+        title: String,
+        author: String = "AI 创作工坊",
+        firstChapterTitle: String,
+        firstChapterContent: String,
+        promptUsed: String? = null
+    ): Pair<BookEntity, ChapterEntity> {
+        val bookId = UUID.randomUUID().toString()
+        val chapterId = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val resolvedBookTitle = title.trim().ifBlank { "未命名原创作品" }
+        val resolvedChapterTitle = firstChapterTitle.trim().ifBlank { "第1章 开篇" }
+        val book = BookEntity(
+            id = bookId,
+            title = resolvedBookTitle,
+            author = author.trim().ifBlank { "AI 创作工坊" },
+            coverUri = null,
+            sourcePath = "creation://$bookId",
+            sourceType = BookSourceType.AI_ORIGINAL,
+            totalChapters = 1,
+            currentReadingChapterIndex = 0,
+            readingProgressPercent = 0f,
+            category = "默认",
+            createdAt = now,
+            lastReadAt = now,
+            inBookshelf = true,
+            bookshelfAddedAt = now
+        )
+        val firstChapter = ChapterEntity(
+            id = chapterId,
+            bookId = bookId,
+            chapterIndex = 0,
+            title = resolvedChapterTitle,
+            content = firstChapterContent.trim(),
+            originType = ChapterOriginType.AI_CONTINUATION,
+            parentChapterId = null,
+            promptUsed = promptUsed?.takeIf { it.isNotBlank() },
+            createdAt = now
+        )
+        database.withTransaction {
+            bookDao.insert(book)
+            chapterDao.insert(firstChapter)
+        }
+        return book to firstChapter
+    }
+
+    suspend fun updateBookTitle(bookId: String, title: String) {
+        val clean = title.trim()
+        if (clean.isBlank()) return
+        val existing = bookDao.getById(bookId) ?: return
+        if (existing.title != clean) {
+            bookDao.update(existing.copy(title = clean))
         }
     }
 
@@ -335,11 +403,12 @@ class BookRepository @Inject constructor(
          * 原作主线章节按原序号依次推进，任何 AI 续写章及其子续写紧跟在其父章节之后，
          * 同一父章节下的多条续写按生成时间先后顺序排列。
          */
-        fun flattenChapterTree(list: List<ChapterEntity>): List<ChapterEntity> {
+        fun flattenChapterTree(list: List<ChapterEntity>, descending: Boolean = false): List<ChapterEntity> {
             if (list.size <= 1) return list
             val baseOrdered = list.sortedWith(
                 compareBy<ChapterEntity>({ it.chapterIndex }, { it.createdAt }, { it.id })
             )
+            val rootsInOrder = if (descending) baseOrdered.asReversed() else baseOrdered
             val byId = baseOrdered.associateBy { it.id }
             val childrenByParent = baseOrdered
                 .filter { ch ->
@@ -358,7 +427,7 @@ class BookRepository @Inject constructor(
 
             fun appendSubtree(node: ChapterEntity) {
                 val children = childrenByParent[node.id].orEmpty()
-                for (child in children) {
+                for (child in if (descending) children.asReversed() else children) {
                     if (!visited.add(child.id)) continue
                     result.add(child)
                     appendSubtree(child)
@@ -366,7 +435,7 @@ class BookRepository @Inject constructor(
             }
 
             // 第一轮：先从真正根节点（无父节点或父节点已不存在）按主线顺序展开
-            for (ch in baseOrdered) {
+            for (ch in rootsInOrder) {
                 if (ch.id in visited) continue
                 val pid = ch.parentChapterId
                 if (pid == null || pid !in byId) {
@@ -376,7 +445,7 @@ class BookRepository @Inject constructor(
                 }
             }
             // 兜底：若存在孤立环引用，按基线顺序补全，确保不丢任何章节且无死循环
-            for (ch in baseOrdered) {
+            for (ch in rootsInOrder) {
                 if (!visited.add(ch.id)) continue
                 result.add(ch)
                 appendSubtree(ch)

@@ -71,6 +71,7 @@ import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassGradientBar
 import com.novelai.assistant.ui.components.GlassGradientDirection
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
@@ -289,97 +290,99 @@ private fun BranchTreeList(
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        itemsIndexed(treeItems, key = { _, pair -> pair.first.id }) { _, (chapter, d) ->
-            val isContinuation = chapter.originType == ChapterOriginType.AI_CONTINUATION
-            val isSelected = selectedChapterId == chapter.id
+    GlassScrollContainerScope {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(treeItems, key = { _, pair -> pair.first.id }) { _, (chapter, d) ->
+                val isContinuation = chapter.originType == ChapterOriginType.AI_CONTINUATION
+                val isSelected = selectedChapterId == chapter.id
 
-            val nodeTint = when {
-                isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.14f)
-                isContinuation -> NovelColors.BadgeAi.copy(alpha = if (isDark) 0.14f else 0.08f)
-                else -> null
-            }
-            val borderModifier = if (isSelected) {
-                Modifier.border(
-                    width = 1.2.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(18.dp)
-                )
-            } else {
-                Modifier
-            }
+                val nodeTint = when {
+                    isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.14f)
+                    isContinuation -> NovelColors.BadgeAi.copy(alpha = if (isDark) 0.14f else 0.08f)
+                    else -> null
+                }
+                val borderModifier = if (isSelected) {
+                    Modifier.border(
+                        width = 1.2.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(18.dp)
+                    )
+                } else {
+                    Modifier
+                }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = (d * 20).dp)
-            ) {
-                LiquidGlassBox(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(borderModifier)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { onNodeClick(chapter) },
-                    state = hazeState,
-                    cornerRadius = 18.dp,
-                    widgetSize = GlassWidgetSize.SMALL,
-                    sceneType = GlassSceneType.GENERAL,
-                    interactive = false,
-                    skipRenderLayer = true,
-                    tint = nodeTint,
-                    shadowElevation = if (isSelected) 8.dp else 4.dp
+                        .padding(start = (d * 20).dp)
                 ) {
-                    Row(
+                    LiquidGlassBox(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .then(borderModifier)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onNodeClick(chapter) },
+                        state = hazeState,
+                        cornerRadius = 18.dp,
+                        widgetSize = GlassWidgetSize.SMALL,
+                        sceneType = GlassSceneType.GENERAL,
+                        interactive = false,
+                        skipRenderLayer = true,
+                        tint = nodeTint,
+                        shadowElevation = if (isSelected) 8.dp else 4.dp
                     ) {
-                        Canvas(Modifier.size(width = 14.dp, height = 22.dp)) {
-                            if (d > 0) {
-                                drawLine(
-                                    color = NovelColors.BadgeAi,
-                                    start = Offset(0f, size.height / 2),
-                                    end = Offset(size.width - 4f, size.height / 2),
-                                    strokeWidth = 3f
-                                )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Canvas(Modifier.size(width = 14.dp, height = 22.dp)) {
+                                if (d > 0) {
+                                    drawLine(
+                                        color = NovelColors.BadgeAi,
+                                        start = Offset(0f, size.height / 2),
+                                        end = Offset(size.width - 4f, size.height / 2),
+                                        strokeWidth = 3f
+                                    )
+                                }
                             }
-                        }
-                        OriginBadge(chapter.originType.name)
-                        Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = chapter.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (!chapter.promptUsed.isNullOrBlank()) {
+                            OriginBadge(chapter.originType.name)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = "指令：${chapter.promptUsed}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = chapter.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (!chapter.promptUsed.isNullOrBlank()) {
+                                    Text(
+                                        text = "指令：${chapter.promptUsed}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        }
-                        if (showQuickBranchButton) {
-                            TextButton(
-                                onClick = { onContinueChapter(chapter.id, "CONTINUATION") },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "+ 续写",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                            if (showQuickBranchButton) {
+                                TextButton(
+                                    onClick = { onContinueChapter(chapter.id, "CONTINUATION") },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "+ 续写",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -427,130 +430,132 @@ private fun BranchNodeInspectorPane(
         ChapterOriginType.ORIGINAL -> "原作章节"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxHeight()
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        LiquidGlassBox(
-            modifier = Modifier.fillMaxWidth(),
-            state = hazeState,
-            cornerRadius = 24.dp,
-            widgetSize = GlassWidgetSize.BIG,
-            sceneType = GlassSceneType.GENERAL,
-            interactive = false,
-            skipRenderLayer = true,
-            shadowElevation = 8.dp
+    GlassScrollContainerScope {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            LiquidGlassBox(
+                modifier = Modifier.fillMaxWidth(),
+                state = hazeState,
+                cornerRadius = 24.dp,
+                widgetSize = GlassWidgetSize.BIG,
+                sceneType = GlassSceneType.GENERAL,
+                interactive = false,
+                skipRenderLayer = true,
+                shadowElevation = 8.dp
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    OriginBadge(chapter.originType.name)
-                    Text(
-                        text = "第 ${chapter.chapterIndex + 1} 章 · $originLabel",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Text(
-                    text = chapter.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = primaryText
-                )
-
-                if (parentChapter != null) {
                     Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectParent(parentChapter.id) }
-                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.CallMerge,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        OriginBadge(chapter.originType.name)
                         Text(
-                            text = "续写自：${parentChapter.title}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = "第 ${chapter.chapterIndex + 1} 章 · $originLabel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(
+                        text = chapter.title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryText
+                    )
+
+                    if (parentChapter != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectParent(parentChapter.id) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.CallMerge,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "续写自：${parentChapter.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                    ) {
+                        GlassCapsuleButton(
+                            text = "打开阅读",
+                            onClick = { onOpenChapter(chapter.chapterIndex) },
+                            filled = true,
+                            icon = Icons.AutoMirrored.Rounded.MenuBook,
+                            state = hazeState,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassCapsuleButton(
+                            text = "从此章续写",
+                            onClick = { onContinueChapter(chapter.id, "CONTINUATION") },
+                            filled = false,
+                            icon = Icons.Rounded.AutoAwesome,
+                            state = hazeState,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+            }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
+            if (!chapter.promptUsed.isNullOrBlank()) {
+                GlassSectionCard(
+                    title = "生成指令 / 设定",
+                    state = hazeState,
+                    contentPadding = PaddingValues(16.dp)
                 ) {
-                    GlassCapsuleButton(
-                        text = "打开阅读",
-                        onClick = { onOpenChapter(chapter.chapterIndex) },
-                        filled = true,
-                        icon = Icons.AutoMirrored.Rounded.MenuBook,
-                        state = hazeState,
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassCapsuleButton(
-                        text = "从此章续写",
-                        onClick = { onContinueChapter(chapter.id, "CONTINUATION") },
-                        filled = false,
-                        icon = Icons.Rounded.AutoAwesome,
-                        state = hazeState,
-                        modifier = Modifier.weight(1f)
+                    Text(
+                        text = chapter.promptUsed,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = primaryText
                     )
                 }
             }
-        }
 
-        if (!chapter.promptUsed.isNullOrBlank()) {
             GlassSectionCard(
-                title = "生成指令 / 设定",
+                title = "正文摘录 · ${chapter.content.length} 字",
                 state = hazeState,
                 contentPadding = PaddingValues(16.dp)
             ) {
-                Text(
-                    text = chapter.promptUsed,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = primaryText
-                )
-            }
-        }
-
-        GlassSectionCard(
-            title = "正文摘录 · ${chapter.content.length} 字",
-            state = hazeState,
-            contentPadding = PaddingValues(16.dp)
-        ) {
-            if (chapter.content.isBlank()) {
-                Text(
-                    text = "该章节暂无正文缓存，点击上方「打开阅读」可即时加载。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                Text(
-                    text = chapter.content.take(1400) + if (chapter.content.length > 1400) "\n\n……" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = primaryText
-                )
+                if (chapter.content.isBlank()) {
+                    Text(
+                        text = "该章节暂无正文缓存，点击上方「打开阅读」可即时加载。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = chapter.content.take(1400) + if (chapter.content.length > 1400) "\n\n……" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = primaryText
+                    )
+                }
             }
         }
     }

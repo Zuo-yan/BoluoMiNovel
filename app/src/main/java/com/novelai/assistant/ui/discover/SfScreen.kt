@@ -265,7 +265,7 @@ fun SfBookToolsDialog(
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val titleColor = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
 
     AdaptiveGlassDialog(
         onDismissRequest = onDismiss

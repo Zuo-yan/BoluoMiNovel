@@ -192,7 +192,7 @@ private fun ParagraphCommentsContent(
     val primaryText = if (isEffectiveDark) NovelColors.GlassOnDarkText else MaterialTheme.colorScheme.onSurface
     val secondaryText = if (isEffectiveDark) Color(0xFFA8A8B6) else MaterialTheme.colorScheme.onSurfaceVariant
     val mutedText = if (isEffectiveDark) Color(0xFF8C8C9B) else MaterialTheme.colorScheme.outline
-    val accent = if (isEffectiveDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
     val cardBg = if (isEffectiveDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.045f)
     val cardBorder = if (isEffectiveDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
     val dividerColor = if (isEffectiveDark) Color.White.copy(alpha = 0.10f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)

@@ -103,6 +103,12 @@ class AiConfigRepository @Inject constructor(
 
     fun getProvider(id: String?): ApiProviderConfig? = _providers.value.firstOrNull { it.id == id }
 
+    internal fun restoreCloudProviders(providers: List<ApiProviderConfig>) {
+        val restored = providers.associateBy { it.id }
+        val localOnly = _providers.value.filterNot { it.id in restored }
+        persistProviders(localOnly + restored.values.map(::migrateProviderConfig))
+    }
+
     fun enabledProviders(): List<ApiProviderConfig> = _providers.value.filter { it.isEnabled }
 
     fun route(scene: TaskScene): ModelRoute = when (scene) {

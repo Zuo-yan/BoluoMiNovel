@@ -6,6 +6,14 @@ class SfException(val kind: SfFailureKind, message: String, val retryAfterMillis
 
 data class SfAccount(val id: String, val name: String, val vipLevel: Int = 0, val avatar: String? = null)
 
+data class SfCloudShelf(val id: String, val name: String, val containsBook: Boolean?, val isDefault: Boolean)
+
+enum class SfCloudShelfAddition { ADDED, ALREADY_PRESENT, REJECTED }
+
+data class SfCloudShelfResult(val addition: SfCloudShelfAddition, val message: String) {
+    val success: Boolean get() = addition != SfCloudShelfAddition.REJECTED
+}
+
 data class SfWealth(val fireMoney: Int = 0, val coupons: Int = 0, val vipLevel: Int = 0, val tickets: Int = 0)
 
 data class SfSearchResult(
@@ -83,7 +91,14 @@ data class SfParagraphCommentSummary(
 
 data class SfSignResult(val success: Boolean, val message: String)
 
-data class SfShelfBook(val id: String, val title: String, val author: String, val cover: String?, val shelf: String)
+data class SfShelfBook(
+    val id: String,
+    val title: String,
+    val author: String,
+    val cover: String?,
+    val shelf: String,
+    val addedToShelfAt: Long? = null
+)
 
 data class SfRemoteChapter(val id: String, val title: String, val paid: Boolean, val volume: String)
 

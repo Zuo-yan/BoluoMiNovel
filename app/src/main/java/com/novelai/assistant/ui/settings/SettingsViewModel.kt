@@ -2,6 +2,7 @@ package com.novelai.assistant.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.novelai.assistant.data.prefs.AppAccentColor
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.prefs.ReaderBgTheme
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
@@ -83,6 +84,10 @@ class SettingsViewModel @Inject constructor(
     val appThemeMode: StateFlow<AppThemeMode> = readingPreferencesRepository.settings
         .map { it.appThemeMode }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppThemeMode.FOLLOW_SYSTEM)
+
+    val appAccentColor: StateFlow<AppAccentColor> = readingPreferencesRepository.settings
+        .map { it.appAccentColor }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppAccentColor.INDIGO)
 
     /** 任务分流弹窗：从提供商拉取的模型列表 */
     private val _routeModels = MutableStateFlow<List<String>>(emptyList())
@@ -256,6 +261,10 @@ class SettingsViewModel @Inject constructor(
                 readingPreferencesRepository.setBgTheme(ReaderBgTheme.WHITE)
             }
         }
+    }
+
+    fun setAppAccentColor(color: AppAccentColor) = viewModelScope.launch {
+        readingPreferencesRepository.setAppAccentColor(color)
     }
 
     fun resetUsage() {

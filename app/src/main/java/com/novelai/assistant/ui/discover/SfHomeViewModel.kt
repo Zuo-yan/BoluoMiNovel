@@ -2,9 +2,14 @@ package com.novelai.assistant.ui.discover
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.db.NovelDatabase
 import com.novelai.assistant.data.fetcher.SfacgFetcher
+import com.novelai.assistant.data.prefs.BookshelfPreferences
+import com.novelai.assistant.data.prefs.BookshelfSort
+import com.novelai.assistant.data.prefs.BookshelfSortState
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.sf.SfDownloadManager
 import com.novelai.assistant.data.sf.SfException
 import com.novelai.assistant.data.sf.SfFailureKind
@@ -29,14 +34,76 @@ import javax.inject.Inject
 data class SfBrowserState(
     val busy: Boolean = false,
     val error: String? = null,
+    val needsLogin: Boolean = false,
     val shelves: List<Pair<String, String>> = emptyList(),
     val selectedShelf: String? = null,
     val books: List<SfShelfBook> = emptyList(),
-    val page: Int = 0,
-    val hasMore: Boolean = false,
     val localBookId: String? = null,
     val destination: String = ""
 )
+
+internal fun sortCloudShelf(
+    books: List<SfShelfBook>,
+    reading: Map<String, BookEntity>,
+    sort: BookshelfSort,
+    direction: SortDirection = sort.defaultDirection
+): List<SfShelfBook> {
+    if (books.size <= 1) return books
+    val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+    val asc = direction == SortDirection.ASC
+    return when (sort) {
+        BookshelfSort.RECENTLY_READ -> {
+            val read = books.filter { (reading["sf:${it.id}"]?.lastReadAt ?: 0L) > 0L }
+            val unread = books.filter { (reading["sf:${it.id}"]?.lastReadAt ?: 0L) <= 0L }
+            val sortedRead = if (asc) {
+                read.sortedBy { reading["sf:${it.id}"]?.lastReadAt ?: 0L }
+            } else {
+                read.sortedByDescending { reading["sf:${it.id}"]?.lastReadAt ?: 0L }
+            }
+            sortedRead + unread
+        }
+        BookshelfSort.DATE_ADDED -> {
+            val dated = books.filter { it.addedToShelfAt != null }
+            val undated = books.filter { it.addedToShelfAt == null }
+            val sortedDated = if (asc) {
+                dated.sortedBy { it.addedToShelfAt!! }
+            } else {
+                dated.sortedByDescending { it.addedToShelfAt!! }
+            }
+            sortedDated + undated
+        }
+        BookshelfSort.TITLE -> {
+            books.sortedWith { a, b ->
+                val cmp = collator.compare(a.title, b.title)
+                if (asc) cmp else -cmp
+            }
+        }
+        BookshelfSort.AUTHOR -> {
+            val withAuthor = books.filter { it.author.isNotBlank() }
+            val noAuthor = books.filter { it.author.isBlank() }
+            val sorted = withAuthor.sortedWith { a, b ->
+                val cmp = collator.compare(a.author, b.author)
+                val finalCmp = if (cmp != 0) cmp else collator.compare(a.title, b.title)
+                if (asc) finalCmp else -finalCmp
+            }
+            sorted + noAuthor
+        }
+        BookshelfSort.PROGRESS -> {
+            if (asc) {
+                books.sortedBy { reading["sf:${it.id}"]?.readingProgressPercent ?: 0f }
+            } else {
+                books.sortedByDescending { reading["sf:${it.id}"]?.readingProgressPercent ?: 0f }
+            }
+        }
+        BookshelfSort.CHAPTER_COUNT -> {
+            if (asc) {
+                books.sortedBy { reading["sf:${it.id}"]?.totalChapters ?: 0 }
+            } else {
+                books.sortedByDescending { reading["sf:${it.id}"]?.totalChapters ?: 0 }
+            }
+        }
+    }
+}
 
 @HiltViewModel
 class SfHomeViewModel @Inject constructor(
@@ -44,15 +111,20 @@ class SfHomeViewModel @Inject constructor(
     private val library: SfLibraryRepository,
     private val db: NovelDatabase,
     val downloads: SfDownloadManager,
-    private val updateStore: SfUpdateCheckStore
+    private val updateStore: SfUpdateCheckStore,
+    private val preferences: BookshelfPreferences
 ) : ViewModel() {
     val account = session.account
+    val sessionExpired = session.sessionExpired
     val wealth = session.wealth
     val safety = session.safety
     val task = downloads.task
     val updates = updateStore.updates
-    val localBooks = db.bookDao().observeAll()
-        .map { list -> list.filter { it.sourceType == BookSourceType.BOLUOBAO } }
+    val sortState = preferences.cloudSortState
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BookshelfSortState())
+    val readingBooks = db.bookDao().observeBySource(BookSourceType.BOLUOBAO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val localBooks = readingBooks.map { list -> list.filter { it.inBookshelf } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val cacheBytes = library.cacheBytes
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
@@ -63,11 +135,17 @@ class SfHomeViewModel @Inject constructor(
     private val _signMessage = MutableStateFlow<String?>(null)
     val signMessage = _signMessage.asStateFlow()
 
+    data class ShelfMessage(val text: String, val offerOfficialApp: Boolean = false)
+
+    private val _shelfMessage = MutableStateFlow<ShelfMessage?>(null)
+    val shelfMessage = _shelfMessage.asStateFlow()
+
     private val _checkingUpdates = MutableStateFlow(false)
     val checkingUpdates = _checkingUpdates.asStateFlow()
 
     private var shelfJob: Job? = null
     private var shelfRevision = 0
+    private var loadedCloudShelfRevision = -1L
     private var wealthJob: Job? = null
     private var signJob: Job? = null
     private var openRemoteJob: Job? = null
@@ -81,10 +159,7 @@ class SfHomeViewModel @Inject constructor(
                     _state.update {
                         it.copy(
                             shelves = emptyList(),
-                            books = emptyList(),
-                            selectedShelf = null,
-                            page = 0,
-                            hasMore = false
+                            books = emptyList()
                         )
                     }
                 }
@@ -99,11 +174,17 @@ class SfHomeViewModel @Inject constructor(
             _state.update { it.copy(busy = true, error = null) }
             try {
                 block()
+                if (revision == shelfRevision) _state.update { it.copy(needsLogin = false) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (revision == shelfRevision) {
-                    _state.update { it.copy(error = e.message ?: "操作失败") }
+                    _state.update {
+                        it.copy(
+                            error = e.message ?: "操作失败",
+                            needsLogin = it.needsLogin || (e as? SfException)?.kind == SfFailureKind.AUTH
+                        )
+                    }
                 }
             } finally {
                 if (revision == shelfRevision) {
@@ -114,11 +195,12 @@ class SfHomeViewModel @Inject constructor(
     }
 
     fun restoreSession() {
-        if (session.hasSession && state.value.shelves.isEmpty() && shelfJob?.isActive != true) {
-            launchShelfAction {
-                session.validate()
-                refreshShelvesInternal()
-            }
+        if (!session.hasSession || shelfJob?.isActive == true) return
+        val needsSession = state.value.shelves.isEmpty()
+        if (!needsSession && loadedCloudShelfRevision == session.cloudShelfRevision.value) return
+        launchShelfAction {
+            if (needsSession) session.validate()
+            refreshShelvesInternal()
         }
     }
 
@@ -138,6 +220,7 @@ class SfHomeViewModel @Inject constructor(
         downloads.pause()
         _state.value = SfBrowserState()
         _signMessage.value = null
+        _shelfMessage.value = null
         viewModelScope.launch { session.logout() }
     }
 
@@ -149,36 +232,33 @@ class SfHomeViewModel @Inject constructor(
 
     fun selectShelf(id: String) = launchShelfAction {
         val name = state.value.shelves.firstOrNull { it.first == id }?.second.orEmpty()
-        _state.update { it.copy(books = emptyList(), selectedShelf = id, page = 0) }
-        loadShelfInternal(id, name, 1)
+        _state.update { it.copy(books = emptyList(), selectedShelf = id) }
+        loadShelfInternal(id, name)
     }
 
-    fun loadMore() = launchShelfAction {
-        val s = state.value
-        val id = s.selectedShelf ?: return@launchShelfAction
-        loadShelfInternal(id, s.shelves.firstOrNull { it.first == id }?.second.orEmpty(), s.page + 1)
+    fun setSort(sort: BookshelfSort) {
+        viewModelScope.launch { preferences.setCloudSort(sort) }
+    }
+
+    fun toggleSortDirection() {
+        viewModelScope.launch { preferences.toggleCloudSortDirection() }
     }
 
     private suspend fun refreshShelvesInternal() {
+        val revision = session.cloudShelfRevision.value
         val shelves = session.shelves()
+        val selected = shelves.firstOrNull { it.first == state.value.selectedShelf }
+            ?: shelves.firstOrNull()
         _state.update {
-            it.copy(shelves = shelves, books = emptyList(), selectedShelf = null, page = 0, hasMore = false)
+            it.copy(shelves = shelves, books = emptyList(), selectedShelf = selected?.first)
         }
-        shelves.firstOrNull()?.let { loadShelfInternal(it.first, it.second, 1) }
+        selected?.let { loadShelfInternal(it.first, it.second) }
+        loadedCloudShelfRevision = revision
     }
 
-    private suspend fun loadShelfInternal(id: String, name: String, page: Int) {
-        val books = session.shelfPage(id, name, page)
-        val previous = if (page == 1) emptyList() else state.value.books
-        val merged = (previous + books).distinctBy { it.id }
-        _state.update {
-            it.copy(
-                selectedShelf = id,
-                page = page,
-                books = merged,
-                hasMore = books.size >= 30 && (page == 1 || merged.size > previous.size)
-            )
-        }
+    private suspend fun loadShelfInternal(id: String, name: String) {
+        val books = session.shelfBooks(id, name)
+        _state.update { it.copy(selectedShelf = id, books = books) }
     }
 
     fun refreshWealth() {
@@ -211,6 +291,28 @@ class SfHomeViewModel @Inject constructor(
 
     fun clearSignMessage() {
         _signMessage.value = null
+    }
+
+    fun clearShelfMessage() {
+        _shelfMessage.value = null
+    }
+
+    /** 将书籍从当前选中的菠萝包云端书架分类移出，仅解绑云端书架并保留本机缓存 */
+    fun removeBookFromCloudShelf(book: SfShelfBook) {
+        if (state.value.busy) return
+        val pocketId = state.value.selectedShelf ?: return
+        val shelfName = state.value.shelves.firstOrNull { it.first == pocketId }?.second ?: "云端书架"
+        launchShelfAction {
+            if (!session.removeFromCloudShelf(book.id, pocketId)) {
+                _shelfMessage.value = ShelfMessage("云端仍未确认移出，请在官方菠萝包书架中操作。", offerOfficialApp = true)
+                return@launchShelfAction
+            }
+            _state.update { current ->
+                current.copy(books = current.books.filterNot { it.id == book.id })
+            }
+            loadedCloudShelfRevision = session.cloudShelfRevision.value
+            _shelfMessage.value = ShelfMessage("已将《${book.title}》从「$shelfName」移出")
+        }
     }
 
     fun checkUpdates() {

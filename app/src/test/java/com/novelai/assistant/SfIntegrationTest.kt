@@ -2,7 +2,9 @@ package com.novelai.assistant
 
 import com.novelai.assistant.data.db.*
 import com.novelai.assistant.data.fetcher.SfacgFetcher
+import com.novelai.assistant.data.prefs.BookshelfSort
 import com.novelai.assistant.data.sf.*
+import com.novelai.assistant.ui.discover.sortCloudShelf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -11,6 +13,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.time.Instant
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -347,6 +350,187 @@ class SfIntegrationTest {
 
         val shelfRes = api.addToCloudShelf("test-cookie", "155640")
         assertTrue(shelfRes.success)
+    }
+
+    @Test fun cloudShelfTreatsDuplicateBookAsSuccessWithoutRetry() = runBlocking {
+        var calls = 0
+        val api = SfApi(SfTransport { path, _, body ->
+            calls++
+            assertEquals("pockets/-1/novels", path)
+            assertEquals("155640", obj(body!!)["novelId"].toString())
+            SfResponse(422, """{"status":{"httpCode":422,"msg":"当前火袋(分类)已经有该作品,不能添加"}}""")
+        }, device)
+
+        val result = api.addToCloudShelf("test-cookie", "sf:155640")
+        assertTrue(result.success)
+        assertEquals(SfCloudShelfAddition.ALREADY_PRESENT, result.addition)
+        assertEquals("该书已在菠萝包云端书架", result.message)
+        assertEquals(1, calls)
+    }
+
+    @Test fun cloudShelfUsesTheRealUncategorizedIdAndMarksExistingMembership() = runBlocking {
+        val paths = mutableListOf<String>()
+        val api = SfApi(SfTransport { path, _, body ->
+            paths += path
+            when (path) {
+                "user/Pockets?expand=novels" -> ok("""[
+                    {"pocketId":31,"name":"追更中","expand":{"novels":[{"novelId":123}]}},
+                    {"pocketId":45,"name":"未分类","expand":{"novels":[]}},
+                    {"pocketId":52,"name":"奇幻"}
+                ]""")
+                "pockets/45/novels" -> {
+                    assertEquals("123", obj(body!!)["novelId"].toString())
+                    ok("{}")
+                }
+                else -> error("Unexpected cloud shelf request: $path")
+            }
+        }, device)
+
+        val shelves = api.cloudShelfOptions("test-cookie", "123")
+        assertEquals(listOf("45", "31", "52"), shelves.map { it.id })
+        assertEquals(listOf(false, true, null), shelves.map { it.containsBook })
+        assertTrue(shelves.first().isDefault)
+        assertEquals(SfCloudShelfAddition.ADDED, api.addToCloudShelf("test-cookie", "123", shelves.first().id).addition)
+        assertEquals(listOf("user/Pockets?expand=novels", "pockets/45/novels"), paths)
+    }
+
+    @Test fun cloudNovelShelvesOmitUnsupportedMediaFromBrowsingAndAdding() = runBlocking {
+        val paths = mutableListOf<String>()
+        val api = SfApi(SfTransport { path, _, _ ->
+            paths += path
+            when (path) {
+                "user/Pockets?expand=novels" -> ok("""[
+                    {"pocketId":45,"name":"未分类","expand":{"novels":[]}},
+                    {"pocketId":51,"name":"对话小说"},
+                    {"pocketId":52,"name":"声音/视频"},
+                    {"pocketId":53,"name":"漫画"},
+                    {"pocketId":54,"name":"漫画","expand":{"novels":[{"novelId":123}]}},
+                    {"pocketId":55,"name":"漫画原作"},
+                    {"pocketId":56,"name":"声音／视频"},
+                    {"pocketId":57,"name":"声音视频"},
+                    {"pocketId":58,"name":"声音/视频","expand":{"novels":[]}}
+                ]""")
+                "pockets/55/novels?page=1&size=30&expand=novel" ->
+                    ok("""[{"novelId":456}]""")
+                else -> error("Unexpected cloud shelf request: $path")
+            }
+        }, device)
+
+        val shelves = api.shelves("test-cookie")
+        assertEquals(listOf("45", "54", "55", "58"), shelves.map { it.first })
+        assertEquals(listOf("456"), api.shelfBooks("test-cookie", "55", "漫画原作").map { it.id })
+        val options = api.cloudShelfOptions("test-cookie", "123")
+        assertEquals(shelves.map { it.first }, options.map { it.id })
+        assertEquals(listOf(false, true, null, false), options.map { it.containsBook })
+        assertEquals(
+            listOf("user/Pockets?expand=novels", "pockets/55/novels?page=1&size=30&expand=novel", "user/Pockets?expand=novels"),
+            paths
+        )
+    }
+
+    @Test fun cloudShelfRemovalTargetsOnlyTheSelectedBookInTheSelectedCategory() = runBlocking {
+        val calls = mutableListOf<String>()
+        val transport = object : SfTransport {
+            override suspend fun exchange(path: String, headers: Map<String, String>, body: String?): SfResponse =
+                error("Removal must specify the HTTP method")
+
+            override suspend fun exchange(path: String, headers: Map<String, String>, body: String?, method: String): SfResponse {
+                assertEquals("test-cookie", headers["Cookie"])
+                assertNull(body)
+                calls += "$method $path"
+                return when (method) {
+                    "DELETE" -> SfResponse(204, "")
+                    "GET" -> ok("""[{"pocketId":45,"expand":{"novels":[{"novelId":456}]}}]""")
+                    else -> error("Unexpected method: $method")
+                }
+            }
+        }
+
+        assertTrue(SfApi(transport, device).removeFromCloudShelf("test-cookie", "123", "45"))
+        assertEquals(listOf("DELETE pockets/45/novels/123", "GET user/Pockets?expand=novels"), calls)
+    }
+
+    @Test fun successfulDeleteResponseDoesNotHideABookStillPresentOnTheServer() = runBlocking {
+        val transport = object : SfTransport {
+            override suspend fun exchange(path: String, headers: Map<String, String>, body: String?): SfResponse =
+                exchange(path, headers, body, "GET")
+
+            override suspend fun exchange(path: String, headers: Map<String, String>, body: String?, method: String) =
+                when ("$method $path") {
+                    "DELETE pockets/45/novels/123" -> SfResponse(204, "")
+                    "GET user/Pockets?expand=novels" -> ok("""[{"pocketId":45}]""")
+                    "GET pockets/45/novels?page=1&size=30&expand=novel" -> ok("""[{"novelId":123}]""")
+                    else -> error("Unexpected request: $method $path")
+                }
+        }
+        assertFalse(SfApi(transport, device).removeFromCloudShelf("test-cookie", "123", "45"))
+    }
+
+    @Test fun cloudShelfSortUsesReadingHistoryAndActualMarkTimeAcrossTheWholeShelf() = runBlocking {
+        val knownBooks = (1..32).joinToString(",") { id ->
+            """{"novelId":$id,"markDateTime":"2026-10-${if (id == 32) "04" else "02"}T10:30:00","addTime":"2024-01-01T00:00:00"}"""
+        }
+        val api = SfApi(SfTransport { path, _, _ ->
+            assertEquals("user/Pockets?expand=novels", path)
+            ok("""[{"pocketId":45,"name":"未分类","expand":{"novels":[{"novelId":99,"addTime":"2026-12-01T00:00:00"},$knownBooks,{"novelId":100,"markDateTime":"invalid"}]}}]""")
+        }, device)
+        api.shelves("test-cookie")
+        val books = api.shelfBooks("test-cookie", "45", "未分类")
+        val read = BookEntity("sf:31", "已读", "", null, "", BookSourceType.BOLUOBAO, 1, lastReadAt = 100, inBookshelf = false)
+        assertEquals(34, books.size)
+        assertNull(books.first().addedToShelfAt)
+        assertEquals(Instant.parse("2026-10-02T02:30:00Z").toEpochMilli(), books[1].addedToShelfAt)
+        assertEquals("31", sortCloudShelf(books, mapOf(read.id to read), BookshelfSort.RECENTLY_READ).first().id)
+        val ordered = sortCloudShelf(books, emptyMap(), BookshelfSort.DATE_ADDED)
+        assertEquals("32", ordered.first().id)
+        assertEquals(listOf("99", "100"), ordered.takeLast(2).map { it.id })
+    }
+
+    @Test fun cloudShelfExplainsValidationFailureWithoutRetry() = runBlocking {
+        var calls = 0
+        val api = SfApi(SfTransport { _, _, _ ->
+            calls++
+            SfResponse(200, """{"status":{"httpCode":422},"message":"该书架不存在"}""")
+        }, device)
+
+        val result = api.addToCloudShelf("test-cookie", "155640")
+        assertFalse(result.success)
+        assertEquals("该书架不存在", result.message)
+        assertEquals(1, calls)
+    }
+
+    @Test fun validationErrorsNeverExposeLoginCredentialsCookieValuesOrRawBodies() = runBlocking {
+        for (response in listOf(
+            SfResponse(422, """{"status":{"msg":"会话 secret-cookie 无效"}}"""),
+            SfResponse(422, """{"status":{"httpCode":200,"message":"debug Set-Cookie: other-secret"}}"""),
+            SfResponse(422, "<html>raw upstream error</html>")
+        )) {
+            val api = SfApi(SfTransport { _, _, _ -> response }, device)
+            val result = api.addToCloudShelf("session_APP=secret-cookie", "155640")
+            assertFalse(result.success)
+            assertEquals("菠萝包拒绝了本次操作（422），请检查操作条件", result.message)
+        }
+        val api = SfApi(SfTransport { _, _, _ ->
+            SfResponse(422, """{"status":{"msg":"登录失败 secret-password"}}""")
+        }, device)
+        try { api.login("test", "secret-password"); fail() }
+        catch (e: SfException) {
+            assertEquals(SfFailureKind.INVALID, e.kind)
+            assertFalse(e.message!!.contains("secret-password"))
+        }
+    }
+
+    @Test fun chapterValidationExplainsMissingSubscriptionWithoutBlockingTheAccount() = runBlocking {
+        val api = SfApi(SfTransport { _, _, _ ->
+            SfResponse(422, """{"status":{"message":"请先订阅章节"}}""")
+        }, device)
+
+        try { api.chapter("123", "test-cookie", true) { it }; fail() }
+        catch (e: SfException) {
+            assertEquals(SfFailureKind.UNPURCHASED, e.kind)
+            assertTrue(e.message!!.contains("官方菠萝包 App"))
+        }
+        assertFalse(api.guard.state.value.blocked)
     }
 
     @Test fun novelCommentPagesKeepDistinctHistoryAndUseCursor() = runBlocking {

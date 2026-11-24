@@ -13,11 +13,15 @@ import com.novelai.assistant.data.prefs.PageMode
 import com.novelai.assistant.data.prefs.ReaderBgTheme
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
 import com.novelai.assistant.data.prefs.ReadingSettings
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.repository.BookRepository
 import com.novelai.assistant.data.sf.BookExportFormat
+import com.novelai.assistant.data.sf.SfAccount
 import com.novelai.assistant.data.sf.SfException
 import com.novelai.assistant.data.sf.SfFailureKind
 import com.novelai.assistant.data.sf.SfParagraphComment
+import com.novelai.assistant.data.sf.SfSessionRepository
+import com.novelai.assistant.data.sf.SfWealth
 import com.novelai.assistant.data.tts.TtsPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -45,8 +49,15 @@ class ReaderViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val bookRepository: BookRepository,
     private val readingPreferencesRepository: ReadingPreferencesRepository,
+    private val sfSessionRepository: SfSessionRepository,
     private val ttsPlayer: TtsPlayer
 ) : ViewModel() {
+
+    val sfAccount: StateFlow<SfAccount?> = sfSessionRepository.account
+    val sfWealth: StateFlow<SfWealth?> = sfSessionRepository.wealth
+    val sfSafety = sfSessionRepository.safety
+    private val _sfLoginPending = MutableStateFlow(false)
+    val sfLoginPending = _sfLoginPending.asStateFlow()
 
     val bookId: String = savedStateHandle["bookId"] ?: ""
     private val initialChapterIndex: Int = (savedStateHandle.get<Int>("chapter") ?: -1).let {
@@ -137,9 +148,12 @@ class ReaderViewModel @Inject constructor(
     fun loadReplies(id: String) = tsukkomi.loadReplies(id)
 
     // 目录树（分支缩进）
+    val tocDirection = readingPreferencesRepository.tocDirection
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SortDirection.ASC)
+
     val tocItems: StateFlow<List<TocItem>> =
-        combine(chapters, _tocFilter) { list, filter ->
-            ReaderTocTree.filterAndBuild(list, filter)
+        combine(chapters, _tocFilter, tocDirection) { list, filter, direction ->
+            ReaderTocTree.filterAndBuild(list, filter, direction)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var progressJob: Job? = null
@@ -153,6 +167,35 @@ class ReaderViewModel @Inject constructor(
     val exportMessage: StateFlow<String?> = _exportMessage.asStateFlow()
 
     fun retryChapter() { reload.value++ }
+
+    fun reconnectSf(username: String, password: String) {
+        if (_sfLoginPending.value) return
+        val chapterId = currentChapter.value?.id
+        _sfLoginPending.value = true
+        viewModelScope.launch {
+            try {
+                sfSessionRepository.login(username, password)
+                if (currentChapter.value?.id == chapterId) retryChapter()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (currentChapter.value?.id == chapterId && _chapterFailureKind.value == SfFailureKind.AUTH) {
+                    _chapterError.value = (e as? SfException)?.message ?: "登录失败，请重试"
+                }
+            } finally {
+                _sfLoginPending.value = false
+            }
+        }
+    }
+
+    /** 从官方 App 购章回到应用后，刷新账号资产（只读）并重新请求本章正文 */
+    fun refreshAfterPurchase() {
+        if (sfSessionRepository.hasSession) {
+            viewModelScope.launch { runCatching { sfSessionRepository.refreshWealth() } }
+        }
+        reload.value++
+    }
+
     fun clearExportMessage() { _exportMessage.value = null }
 
     init {
@@ -168,8 +211,10 @@ class ReaderViewModel @Inject constructor(
                         summaryRequestedFor = null
                         tsukkomi.clearCommentCounts()
                     }
-                    if (id != null) {
-                        try {
+                    try {
+                        if (id == null) {
+                            bookRepository.prepareBookForReading(bookId)
+                        } else {
                             val source = bookRepository.getBook(bookId)
                             if (source?.sourceType == BookSourceType.BOLUOBAO &&
                                 summaryRequestedFor != id
@@ -182,17 +227,25 @@ class ReaderViewModel @Inject constructor(
                             } else if (empty == true) {
                                 bookRepository.readableChapter(id)
                             }
-                        } catch (e: CancellationException) {
+                        }
+                    } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            _chapterFailureKind.value = (e as? SfException)?.kind
+                            val kind = (e as? SfException)?.kind
+                            _chapterFailureKind.value = kind
                             _chapterError.value = e.message ?: "正文加载失败"
-                            // A bounds error must not make the reader look permanently
-                            // unreadable when only the optional comment summary failed.
-                            if (empty != true && e !is SfException) {
+                            // 正文仍为空时重置间贴摘要标记，确保购章后重试能重新完整加载
+                            if (empty == true || e !is SfException) {
                                 summaryRequestedFor = null
                             }
-                        }
+                            if (kind == SfFailureKind.UNPURCHASED &&
+                                sfSessionRepository.hasSession &&
+                                sfSessionRepository.wealth.value == null
+                            ) {
+                                viewModelScope.launch {
+                                    runCatching { sfSessionRepository.refreshWealth() }
+                                }
+                            }
                     }
                 }
         }
@@ -232,21 +285,29 @@ class ReaderViewModel @Inject constructor(
         }.launchIn(viewModelScope)
 
         // 若重新进入页面时后台正在朗读本书，无缝同步播放进度
-        if (ttsPlayer.currentBookId.value == bookId && (ttsPlayer.speaking.value || ttsPlayer.paused.value)) {
+        if (ttsPlayer.currentBookId.value == bookId &&
+            (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value)
+        ) {
             val playingIndex = ttsPlayer.currentChapterIndex.value
             if (playingIndex >= 0) {
                 _chapterIndex.value = playingIndex
             }
         }
 
-        // 当通知栏/锁屏/听书页切换当前书的朗读章节时，同步阅读器页内章节
-        ttsPlayer.currentChapterIndex
-            .drop(1)
+        // 观察全局 TtsPlayer 的书籍与章节索引变化（不向单例绑入短命 viewModelScope 回调），自动同步刷新阅读器当前章
+        combine(
+            ttsPlayer.currentBookId,
+            ttsPlayer.currentChapterIndex,
+            ttsPlayer.speaking,
+            ttsPlayer.paused,
+            ttsPlayer.isSwitchingChapter
+        ) { playingBookId, playingIdx, speaking, paused, switching ->
+            Triple(playingBookId, playingIdx, speaking || paused || switching)
+        }
             .distinctUntilChanged()
-            .onEach { playingIdx ->
-                val isThisBookPlaying = ttsPlayer.currentBookId.value == bookId &&
-                    (ttsPlayer.speaking.value || ttsPlayer.paused.value)
-                if (isThisBookPlaying && playingIdx in chapters.value.indices && playingIdx != _chapterIndex.value) {
+            .drop(1)
+            .onEach { (playingBookId, playingIdx, isActive) ->
+                if (playingBookId == bookId && isActive && playingIdx in chapters.value.indices && playingIdx != _chapterIndex.value) {
                     _targetPageOnChapterLoad.value = 0
                     _chapterIndex.value = playingIdx
                     scheduleProgressSave()
@@ -282,8 +343,8 @@ class ReaderViewModel @Inject constructor(
 
     fun setChapterIndex(index: Int) {
         if (index == _chapterIndex.value) return
-        // 听书中手动切章：停止当前朗读（自动连播场景由 onTtsChapterEnd 自行驱动）
-        if (ttsPlayer.speaking.value || ttsPlayer.paused.value) ttsPlayer.stop()
+        // 听书中手动切章：停止当前朗读（自动连播由全局 TtsPlayer 自治驱动）
+        if (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value) ttsPlayer.stop()
         _chapterIndex.value = index
         scheduleProgressSave()
     }
@@ -300,9 +361,10 @@ class ReaderViewModel @Inject constructor(
     val isCurrentBookSpeaking: StateFlow<Boolean> = combine(
         ttsPlayer.currentBookId,
         ttsPlayer.speaking,
-        ttsPlayer.paused
-    ) { currentId, speaking, paused ->
-        currentId == bookId && (speaking || paused)
+        ttsPlayer.paused,
+        ttsPlayer.isSwitchingChapter
+    ) { currentId, speaking, paused, switching ->
+        currentId == bookId && (speaking || paused || switching)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     fun setTtsSpeed(speed: Float) {
@@ -313,9 +375,9 @@ class ReaderViewModel @Inject constructor(
         ttsPlayer.setTimerMode(mode)
     }
 
-    /** 开始/停止朗读当前章；支持指定起始段落，读毕自动连播下一章 */
+    /** 开始/停止朗读当前章；支持指定起始段落，读毕由全局 TtsPlayer 自治连播下一章 */
     fun toggleTts(startIndex: Int = 0) {
-        if (ttsPlayer.speaking.value || ttsPlayer.paused.value) {
+        if (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value) {
             val sameBook = ttsPlayer.currentBookId.value == bookId
             ttsPlayer.stop()
             if (!sameBook) {
@@ -355,7 +417,13 @@ class ReaderViewModel @Inject constructor(
         }
         val paragraphs = Paginator.splitParagraphs(chapter.content)
         if (paragraphs.isEmpty()) {
-            onTtsChapterEnd()
+            ttsPlayer.play(
+                paragraphs = emptyList(),
+                startIndex = 0,
+                chapterIndex = chapter.chapterIndex,
+                chapterTitle = chapter.title,
+                onChapterEnd = null
+            )
             return
         }
         val firstReadable = paragraphs.indexOfFirst { it.isNotBlank() }.coerceAtLeast(0)
@@ -367,7 +435,7 @@ class ReaderViewModel @Inject constructor(
             startIndex = validIndex,
             chapterIndex = chapter.chapterIndex,
             chapterTitle = chapter.title,
-            onChapterEnd = { onTtsChapterEnd() }
+            onChapterEnd = null
         )
     }
 
@@ -380,38 +448,17 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun stopTts(resetTimer: Boolean = false) {
-        if (ttsPlayer.speaking.value || ttsPlayer.paused.value) ttsPlayer.stop()
+        if (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value) ttsPlayer.stop()
         if (resetTimer) {
             ttsPlayer.resetTimer()
         }
     }
 
-    private fun onTtsChapterEnd() {
-        // 1. 若当前设置了“听完本章停止”，则停止朗读并重置定时模式
-        if (ttsPlayer.timerMode.value == TtsTimerMode.END_OF_CHAPTER) {
-            stopTts(resetTimer = true)
-            return
-        }
-
-        // 2. 连播下一章：直接获取下一章实体并播放，绝不依赖异步 currentChapter 刷新
-        val next = _chapterIndex.value + 1
-        val list = chapters.value
-        if (next in list.indices) {
-            val nextChapter = list[next]
-            _targetPageOnChapterLoad.value = 0
-            _chapterIndex.value = next
-            scheduleProgressSave()
-            // 立即连播下一章，无需协程挂起延迟，确保锁屏息屏下无缝发声
-            startTtsForChapter(nextChapter, 0)
-        } else {
-            // 已播放到全书最后一章，自动停止
-            stopTts(resetTimer = true)
-        }
-    }
-
     override fun onCleared() {
+        // 清理外部切章回调，确保不留任何失效 viewModelScope 引用
+        ttsPlayer.clearChapterEndCallback()
         // 如果正在听书，保持后台播放器与前台服务继续运行，不因 Activity/ViewModel 回收而强杀
-        val isTtsActive = ttsPlayer.speaking.value || ttsPlayer.paused.value
+        val isTtsActive = ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value
         if (!isTtsActive) {
             ttsPlayer.stop()
         }
@@ -437,6 +484,10 @@ class ReaderViewModel @Inject constructor(
     fun closeSettings() { _settingsOpen.value = false }
 
     fun setTocFilter(filter: TocFilter) { _tocFilter.value = filter }
+
+    fun toggleTocDirection() {
+        viewModelScope.launch { readingPreferencesRepository.toggleTocDirection() }
+    }
 
     fun toggleBookmarkAt(anchor: ReadingAnchor) {
         val chapter = currentChapter.value ?: return

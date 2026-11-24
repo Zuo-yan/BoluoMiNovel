@@ -68,6 +68,7 @@ import com.novelai.assistant.ui.components.AdaptiveGlassSheet
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassFilterPill
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSearchCapsule
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
@@ -106,7 +107,7 @@ fun SfBrowseScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val displayList = if (isSearching) searchResults else rankList
 
@@ -318,73 +319,75 @@ fun SfBrowseScreen(
                     val extraSide = ((maxWidth - adaptive.maxContentWidth) / 2).coerceAtLeast(0.dp)
                     val horizontalPad = adaptive.horizontalPadding + extraSide
 
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(adaptive.listGridColumns),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = horizontalPad,
-                            end = horizontalPad,
-                            top = 6.dp,
-                            bottom = navBottom + 24.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(displayList, key = { it.id }) { item ->
-                            SfSearchResultCard(
-                                item = item,
-                                onClick = { onOpenBookDetail("sf:${item.id}") }
-                            )
-                        }
+                    GlassScrollContainerScope {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(adaptive.listGridColumns),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = horizontalPad,
+                                end = horizontalPad,
+                                top = 6.dp,
+                                bottom = navBottom + 24.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(displayList, key = { it.id }) { item ->
+                                SfSearchResultCard(
+                                    item = item,
+                                    onClick = { onOpenBookDetail("sf:${item.id}") }
+                                )
+                            }
 
-                        if (hasMoreBrowse) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                LaunchedEffect(displayList.size) {
-                                    if (!isBrowseLoadingMore) {
-                                        viewModel.loadMoreBrowse()
+                            if (hasMoreBrowse) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    LaunchedEffect(displayList.size) {
+                                        if (!isBrowseLoadingMore) {
+                                            viewModel.loadMoreBrowse()
+                                        }
                                     }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isBrowseLoadingMore) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Text(
-                                                text = "正在加载下一页...",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = secondaryText
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isBrowseLoadingMore) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Text(
+                                                    text = "正在加载下一页...",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = secondaryText
+                                                )
+                                            }
+                                        } else {
+                                            GlassCapsuleButton(
+                                                text = "点击加载更多",
+                                                onClick = { viewModel.loadMoreBrowse() },
+                                                filled = false
                                             )
                                         }
-                                    } else {
-                                        GlassCapsuleButton(
-                                            text = "点击加载更多",
-                                            onClick = { viewModel.loadMoreBrowse() },
-                                            filled = false
-                                        )
                                     }
                                 }
-                            }
-                        } else {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Text(
-                                    text = "已翻到底部啦 ~",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 16.dp)
-                                )
+                            } else {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "已翻到底部啦 ~",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryText,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 16.dp)
+                                    )
+                                }
                             }
                         }
                     }

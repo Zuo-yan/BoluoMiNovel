@@ -15,14 +15,15 @@ android {
         applicationId = "com.novelai.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 85
-        versionName = "0.42.3"
+        versionCode = 102
+        versionName = "1.2.0"
+        testInstrumentationRunner = "com.novelai.assistant.CloudTestInstrumentation"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Release APKs are signed with the certificate lineage by tools/Sign-ReleaseApk.ps1.
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -79,6 +80,8 @@ dependencies {
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
     implementation(libs.datastore.preferences)
+    implementation("androidx.work:work-runtime-ktx:2.11.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
 
     implementation(libs.ktor.client.core)
     implementation(libs.ktor.client.okhttp)

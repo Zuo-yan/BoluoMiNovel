@@ -66,6 +66,7 @@ import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassGradientBar
 import com.novelai.assistant.ui.components.GlassGradientDirection
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
 import com.novelai.assistant.ui.components.SettingRow
@@ -187,128 +188,130 @@ fun TaskRoutingContent(
         "未启用（默认系统语音）"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        if (showInlineHeader) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "AI 模型任务分流",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "为创作、检索与听书语音分别指定最佳模型",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (onCloseInline != null) {
-                    GlassCircleButton(
-                        icon = Icons.Rounded.Close,
-                        contentDescription = "关闭分流面板",
-                        onClick = onCloseInline,
-                        size = 38.dp
-                    )
+    GlassScrollContainerScope {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            if (showInlineHeader) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "AI 模型任务分流",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "为创作、检索与听书语音分别指定最佳模型",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (onCloseInline != null) {
+                        GlassCircleButton(
+                            icon = Icons.Rounded.Close,
+                            contentDescription = "关闭分流面板",
+                            onClick = onCloseInline,
+                            size = 38.dp
+                        )
+                    }
                 }
             }
-        }
 
-        GlassSectionCard(
-            title = "创作与伴读模型",
-            footer = "大纲策划可单独指派高阶推理模型；正文续写与伴读归档各司其职，兼顾质量与成本"
-        ) {
-            SettingRow(
-                title = TaskScene.OUTLINE.label,
-                subtitle = TaskScene.OUTLINE.hint,
-                icon = Icons.Rounded.Tune,
-                onClick = { routeScene = TaskScene.OUTLINE },
-                trailing = {
-                    RouteValueText(
-                        text = outlineActiveLabel,
-                        highlighted = outlineProvider != null
-                    )
-                }
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = TaskScene.CONTINUATION.label,
-                subtitle = TaskScene.CONTINUATION.hint,
-                icon = Icons.Rounded.SwapHoriz,
-                onClick = { routeScene = TaskScene.CONTINUATION },
-                trailing = {
-                    RouteValueText(
-                        text = contModelLabel,
-                        highlighted = contProvider != null
-                    )
-                }
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = "速览与伴读场景",
-                subtitle = TaskScene.COMPANION.hint,
-                icon = Icons.AutoMirrored.Rounded.Chat,
-                onClick = { routeScene = TaskScene.COMPANION },
-                trailing = {
-                    RouteValueText(
-                        text = companionRoute.model.ifBlank { compProvider?.selectedModel ?: "未配置" },
-                        highlighted = compProvider != null
-                    )
-                }
-            )
-        }
+            GlassSectionCard(
+                title = "创作与伴读模型",
+                footer = "大纲策划可单独指派高阶推理模型；正文续写与伴读归档各司其职，兼顾质量与成本"
+            ) {
+                SettingRow(
+                    title = TaskScene.OUTLINE.label,
+                    subtitle = TaskScene.OUTLINE.hint,
+                    icon = Icons.Rounded.Tune,
+                    onClick = { routeScene = TaskScene.OUTLINE },
+                    trailing = {
+                        RouteValueText(
+                            text = outlineActiveLabel,
+                            highlighted = outlineProvider != null
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = TaskScene.CONTINUATION.label,
+                    subtitle = TaskScene.CONTINUATION.hint,
+                    icon = Icons.Rounded.SwapHoriz,
+                    onClick = { routeScene = TaskScene.CONTINUATION },
+                    trailing = {
+                        RouteValueText(
+                            text = contModelLabel,
+                            highlighted = contProvider != null
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = "速览与伴读场景",
+                    subtitle = TaskScene.COMPANION.hint,
+                    icon = Icons.AutoMirrored.Rounded.Chat,
+                    onClick = { routeScene = TaskScene.COMPANION },
+                    trailing = {
+                        RouteValueText(
+                            text = companionRoute.model.ifBlank { compProvider?.selectedModel ?: "未配置" },
+                            highlighted = compProvider != null
+                        )
+                    }
+                )
+            }
 
-        GlassSectionCard(
-            title = "检索与语音增强（可选）",
-            footer = "留空时分别默认使用纯本地 BM25 检索与设备系统语音，不产生额外 API 费用；支持 DeepSeek（/v1/tools/tts）、Google Gemini TTS 及 OpenAI /audio/speech 兼容网关"
-        ) {
-            SettingRow(
-                title = TaskScene.EMBEDDING.label,
-                subtitle = TaskScene.EMBEDDING.hint,
-                icon = Icons.Rounded.AutoAwesome,
-                onClick = { routeScene = TaskScene.EMBEDDING },
-                trailing = {
-                    RouteValueText(
-                        text = embActiveLabel,
-                        highlighted = embProvider != null && embeddingRoute.model.isNotBlank()
-                    )
-                }
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = TaskScene.TTS.label,
-                subtitle = TaskScene.TTS.hint,
-                icon = Icons.Rounded.GraphicEq,
-                onClick = { routeScene = TaskScene.TTS },
-                trailing = {
-                    RouteValueText(
-                        text = ttsActiveLabel,
-                        highlighted = ttsProvider != null && ttsRoute.model.isNotBlank()
-                    )
-                }
-            )
+            GlassSectionCard(
+                title = "检索与语音增强（可选）",
+                footer = "留空时分别默认使用纯本地 BM25 检索与设备系统语音，不产生额外 API 费用；支持 DeepSeek（/v1/tools/tts）、Google Gemini TTS 及 OpenAI /audio/speech 兼容网关"
+            ) {
+                SettingRow(
+                    title = TaskScene.EMBEDDING.label,
+                    subtitle = TaskScene.EMBEDDING.hint,
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = { routeScene = TaskScene.EMBEDDING },
+                    trailing = {
+                        RouteValueText(
+                            text = embActiveLabel,
+                            highlighted = embProvider != null && embeddingRoute.model.isNotBlank()
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = TaskScene.TTS.label,
+                    subtitle = TaskScene.TTS.hint,
+                    icon = Icons.Rounded.GraphicEq,
+                    onClick = { routeScene = TaskScene.TTS },
+                    trailing = {
+                        RouteValueText(
+                            text = ttsActiveLabel,
+                            highlighted = ttsProvider != null && ttsRoute.model.isNotBlank()
+                        )
+                    }
+                )
+            }
         }
     }
 

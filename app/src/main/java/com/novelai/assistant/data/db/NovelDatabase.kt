@@ -4,6 +4,11 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import com.novelai.assistant.data.cloud.CloudBookIdentityRow
+import com.novelai.assistant.data.cloud.CloudDao
+import com.novelai.assistant.data.cloud.CloudQueueRow
+import com.novelai.assistant.data.cloud.CloudReplicaRow
+import com.novelai.assistant.data.cloud.CloudStateRow
 
 class Converters {
     @TypeConverter
@@ -21,6 +26,27 @@ class Converters {
         ChapterOriginType.AI_CONTINUATION.name, "AI_BRANCH" -> ChapterOriginType.AI_CONTINUATION
         else -> ChapterOriginType.ORIGINAL
     }
+
+    @TypeConverter
+    fun creationModeToString(value: CreationMode): String = value.name
+
+    @TypeConverter
+    fun stringToCreationMode(value: String): CreationMode =
+        CreationMode.entries.firstOrNull { it.name == value } ?: CreationMode.CO_CREATE
+
+    @TypeConverter
+    fun referenceSourceTypeToString(value: ReferenceSourceType): String = value.name
+
+    @TypeConverter
+    fun stringToReferenceSourceType(value: String): ReferenceSourceType =
+        ReferenceSourceType.entries.firstOrNull { it.name == value } ?: ReferenceSourceType.MANUAL_NOTE
+
+    @TypeConverter
+    fun referenceRoleToString(value: ReferenceRole): String = value.name
+
+    @TypeConverter
+    fun stringToReferenceRole(value: String): ReferenceRole =
+        ReferenceRole.entries.firstOrNull { it.name == value } ?: ReferenceRole.PLOT_MATERIAL
 }
 
 @Database(
@@ -33,9 +59,16 @@ class Converters {
         OutlineDiscussionEntity::class,
         ChapterSummaryEntity::class,
         RagVectorCacheEntity::class,
-        BookmarkEntity::class
+        BookmarkEntity::class,
+        CreationProjectEntity::class,
+        CreationMessageEntity::class,
+        CreationReferenceEntity::class,
+        CloudReplicaRow::class,
+        CloudQueueRow::class,
+        CloudBookIdentityRow::class,
+        CloudStateRow::class
     ],
-    version = 5,
+    version = 8,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -49,6 +82,10 @@ abstract class NovelDatabase : RoomDatabase() {
     abstract fun chapterSummaryDao(): ChapterSummaryDao
     abstract fun ragVectorCacheDao(): RagVectorCacheDao
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun creationProjectDao(): CreationProjectDao
+    abstract fun creationMessageDao(): CreationMessageDao
+    abstract fun creationReferenceDao(): CreationReferenceDao
+    abstract fun cloudDao(): CloudDao
 }
 
 val SF_MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
@@ -164,6 +201,80 @@ val SF_MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_bookmarks_bookId_chapterId` ON `bookmarks` (`bookId`, `chapterId`)"
+        )
+    }
+}
+
+val SF_MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE books ADD COLUMN bookshelfAddedAt INTEGER DEFAULT NULL"
+        )
+    }
+}
+
+val SF_MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `creation_projects` (
+                `id` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `themePrompt` TEXT NOT NULL,
+                `genreTags` TEXT NOT NULL,
+                `mode` TEXT NOT NULL,
+                `masterOutline` TEXT NOT NULL,
+                `upcomingPlan` TEXT NOT NULL,
+                `firstChapterTitle` TEXT NOT NULL,
+                `firstChapterDraft` TEXT NOT NULL,
+                `lengthModeId` TEXT NOT NULL,
+                `linkedBookId` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                `updatedAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `creation_messages` (
+                `id` TEXT NOT NULL,
+                `projectId` TEXT NOT NULL,
+                `role` TEXT NOT NULL,
+                `content` TEXT NOT NULL,
+                `quickOptionsJson` TEXT NOT NULL,
+                `proposalsJson` TEXT NOT NULL,
+                `proposedTitle` TEXT,
+                `proposedMasterOutline` TEXT,
+                `proposedUpcomingPlan` TEXT,
+                `modelUsed` TEXT,
+                `timestamp` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_creation_messages_projectId_timestamp` ON `creation_messages` (`projectId`, `timestamp`)"
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `creation_references` (
+                `id` TEXT NOT NULL,
+                `projectId` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `sourceType` TEXT NOT NULL,
+                `role` TEXT NOT NULL,
+                `content` TEXT NOT NULL,
+                `charCount` INTEGER NOT NULL,
+                `enabled` INTEGER NOT NULL,
+                `sourceBookId` TEXT,
+                `createdAt` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_creation_references_projectId_createdAt` ON `creation_references` (`projectId`, `createdAt`)"
         )
     }
 }

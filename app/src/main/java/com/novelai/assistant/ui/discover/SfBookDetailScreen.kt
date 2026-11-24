@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FormatListBulleted
@@ -46,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,9 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookEntity
@@ -67,13 +72,16 @@ import com.novelai.assistant.data.sf.SfComment
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
 import com.novelai.assistant.ui.components.AsyncCover
+import com.novelai.assistant.ui.components.GlassBackdropPolicy
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
+import com.novelai.assistant.ui.components.LocalInsideGlassOverlay
 import com.novelai.assistant.ui.components.SfAvatar
 import com.novelai.assistant.ui.components.formatChineseCount
 import com.novelai.assistant.ui.theme.NovelColors
@@ -92,6 +100,7 @@ fun SfBookDetailScreen(
     LaunchedEffect(bookId) {
         viewModel.loadBookDetail(bookId)
         viewModel.loadComments(bookId)
+        viewModel.loadCloudShelves(bookId)
     }
 
     val detail by viewModel.detailBook.collectAsStateWithLifecycle()
@@ -105,10 +114,13 @@ fun SfBookDetailScreen(
     val localBook by viewModel.book.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val cloudMsg by viewModel.cloudShelfMsg.collectAsStateWithLifecycle()
+    val cloudShelf by viewModel.cloudShelf.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showCloudShelf by remember(bookId) { mutableStateOf(false) }
 
     LaunchedEffect(cloudMsg) {
         cloudMsg?.let {
+            showCloudShelf = false
             snackbarHostState.showSnackbar(it)
             viewModel.clearCloudShelfMsg()
         }
@@ -128,7 +140,7 @@ fun SfBookDetailScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val openReaderAction = {
@@ -173,16 +185,21 @@ fun SfBookDetailScreen(
                     )
                     if (isSfBook) {
                         GlassCircleButton(
-                            icon = Icons.Rounded.CloudUpload,
-                            contentDescription = "加入菠萝包云端书架",
-                            onClick = { if (!isDetailLoading) viewModel.addToCloudShelf(rawId) },
-                            tint = if (isDetailLoading) secondaryText.copy(alpha = 0.45f) else primaryText
+                            icon = if (cloudShelf.isOnShelf) Icons.Rounded.CloudDone else Icons.Rounded.CloudUpload,
+                            contentDescription = if (cloudShelf.isOnShelf) "已在菠萝包云端书架，查看分类" else "选择菠萝包云端书架分类",
+                            onClick = { showCloudShelf = true },
+                            tint = if (cloudShelf.isOnShelf) accentText else primaryText
                         )
                     }
                     GlassCircleButton(
                         icon = Icons.Rounded.Refresh,
                         contentDescription = "刷新",
-                        onClick = { if (!isDetailLoading) viewModel.loadBookDetail(bookId) },
+                        onClick = {
+                            if (!isDetailLoading) {
+                                viewModel.loadBookDetail(bookId)
+                                viewModel.loadCloudShelves(bookId)
+                            }
+                        },
                         tint = if (isDetailLoading) secondaryText.copy(alpha = 0.45f) else primaryText
                     )
                 }
@@ -239,125 +256,129 @@ fun SfBookDetailScreen(
                                     skipRenderLayer = true,
                                     shadowElevation = 10.dp
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(20.dp),
-                                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                                    ) {
-                                        SfBookHeader(
-                                            title = title,
-                                            author = author,
-                                            cover = cover,
-                                            isSfBook = isSfBook,
-                                            detail = detail,
-                                            fallbackChapterCount = chapters.size,
-                                            onOpenAuthor = { onOpenAuthor(rawId, author) }
-                                        )
-
-                                        val tags = detail?.tags.orEmpty()
-                                        if (tags.isNotEmpty()) {
-                                            SfBookTagsRow(tags = tags)
-                                        }
-
-                                        val progress = localBook?.readingProgressPercent?.toInt() ?: 0
-                                        val readingIndex = localBook?.currentReadingChapterIndex ?: 0
-                                        val inShelf = localBook?.inBookshelf == true
-
-                                        GlassCapsuleButton(
-                                            text = if (progress > 0) "继续阅读 (第${readingIndex + 1}章)" else "开始阅读",
-                                            onClick = openReaderAction,
-                                            filled = true,
-                                            icon = Icons.Rounded.PlayArrow,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    GlassScrollContainerScope {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(20.dp),
+                                            verticalArrangement = Arrangement.spacedBy(16.dp)
                                         ) {
-                                            GlassCapsuleButton(
-                                                text = if (inShelf) "已在书架" else "加入书架",
-                                                onClick = { viewModel.toggleBookshelf(targetBookId) },
-                                                filled = false,
-                                                icon = if (inShelf) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                                                modifier = Modifier.weight(1.1f)
+                                            SfBookHeader(
+                                                title = title,
+                                                author = author,
+                                                cover = cover,
+                                                isSfBook = isSfBook,
+                                                detail = detail,
+                                                fallbackChapterCount = chapters.size,
+                                                onOpenAuthor = { onOpenAuthor(rawId, author) }
                                             )
+
+                                            val tags = detail?.tags.orEmpty()
+                                            if (tags.isNotEmpty()) {
+                                                SfBookTagsRow(tags = tags)
+                                            }
+
+                                            val progress = localBook?.readingProgressPercent?.toInt() ?: 0
+                                            val readingIndex = localBook?.currentReadingChapterIndex ?: 0
+                                            val inShelf = localBook?.inBookshelf == true
+
                                             GlassCapsuleButton(
-                                                text = "下载",
-                                                onClick = { showTools = true },
-                                                filled = false,
-                                                icon = Icons.Rounded.Download,
-                                                modifier = Modifier.weight(0.95f)
+                                                text = if (progress > 0) "继续阅读 (第${readingIndex + 1}章)" else "开始阅读",
+                                                onClick = openReaderAction,
+                                                filled = true,
+                                                icon = Icons.Rounded.PlayArrow,
+                                                modifier = Modifier.fillMaxWidth()
                                             )
-                                            GlassCapsuleButton(
-                                                text = "目录",
-                                                onClick = { onOpenCatalog(targetBookId) },
-                                                filled = false,
-                                                icon = Icons.Rounded.Menu,
-                                                modifier = Modifier.weight(0.95f)
-                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                GlassCapsuleButton(
+                                                    text = if (inShelf) "已在书架" else "加入书架",
+                                                    onClick = { viewModel.toggleBookshelf(targetBookId) },
+                                                    filled = false,
+                                                    icon = if (inShelf) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                                    modifier = Modifier.weight(1.1f)
+                                                )
+                                                GlassCapsuleButton(
+                                                    text = "下载",
+                                                    onClick = { showTools = true },
+                                                    filled = false,
+                                                    icon = Icons.Rounded.Download,
+                                                    modifier = Modifier.weight(0.95f)
+                                                )
+                                                GlassCapsuleButton(
+                                                    text = "目录",
+                                                    onClick = { onOpenCatalog(targetBookId) },
+                                                    filled = false,
+                                                    icon = Icons.Rounded.Menu,
+                                                    modifier = Modifier.weight(0.95f)
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         },
                         secondaryPane = {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(top = 6.dp, bottom = navBottom + 24.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                detailError?.let { error ->
+                            GlassScrollContainerScope {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(top = 6.dp, bottom = navBottom + 24.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    detailError?.let { error ->
+                                        item {
+                                            SfDetailErrorCard(
+                                                error = error,
+                                                onRetry = { viewModel.loadBookDetail(bookId) }
+                                            )
+                                        }
+                                    }
+
                                     item {
-                                        SfDetailErrorCard(
-                                            error = error,
-                                            onRetry = { viewModel.loadBookDetail(bookId) }
+                                        SfBookMetricsCard(detail = detail)
+                                    }
+
+                                    val introText = detail?.intro?.ifBlank { "暂无简介内容" } ?: "暂无简介内容"
+                                    item {
+                                        SfBookIntroCard(
+                                            introText = introText,
+                                            expanded = introExpanded,
+                                            onToggle = { introExpanded = !introExpanded }
                                         )
                                     }
-                                }
 
-                                item {
-                                    SfBookMetricsCard(detail = detail)
-                                }
-
-                                val introText = detail?.intro?.ifBlank { "暂无简介内容" } ?: "暂无简介内容"
-                                item {
-                                    SfBookIntroCard(
-                                        introText = introText,
-                                        expanded = introExpanded,
-                                        onToggle = { introExpanded = !introExpanded }
-                                    )
-                                }
-
-                                item {
-                                    SfBookCatalogPreviewCard(
-                                        latestChapterTitle = detail?.latestChapterTitle?.ifBlank { chapters.lastOrNull()?.title },
-                                        chapterCount = chapters.size,
-                                        onClick = { onOpenCatalog(targetBookId) }
-                                    )
-                                }
-
-                                if (isSfBook) {
                                     item {
-                                        GlassCapsuleButton(
-                                            text = "看看收录这部作品的相关书单",
-                                            onClick = { onOpenRelatedLists(bookId) },
-                                            filled = false,
-                                            modifier = Modifier.fillMaxWidth()
+                                        SfBookCatalogPreviewCard(
+                                            latestChapterTitle = detail?.latestChapterTitle?.ifBlank { chapters.lastOrNull()?.title },
+                                            chapterCount = chapters.size,
+                                            onClick = { onOpenCatalog(targetBookId) }
                                         )
                                     }
-                                    item {
-                                        SfBookCommentsSection(
-                                            comments = comments,
-                                            isLoading = isCommentsLoading,
-                                            isLoadingMore = isCommentsLoadingMore,
-                                            hasMore = commentsHasMore,
-                                            error = commentsError,
-                                            onRetryInitial = { viewModel.loadComments(bookId) },
-                                            onLoadMore = { viewModel.loadMoreComments() }
-                                        )
+
+                                    if (isSfBook) {
+                                        item {
+                                            GlassCapsuleButton(
+                                                text = "看看收录这部作品的相关书单",
+                                                onClick = { onOpenRelatedLists(bookId) },
+                                                filled = false,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        item {
+                                            SfBookCommentsSection(
+                                                comments = comments,
+                                                isLoading = isCommentsLoading,
+                                                isLoadingMore = isCommentsLoadingMore,
+                                                hasMore = commentsHasMore,
+                                                error = commentsError,
+                                                onRetryInitial = { viewModel.loadComments(bookId) },
+                                                onLoadMore = { viewModel.loadMoreComments() }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -370,86 +391,88 @@ fun SfBookDetailScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = adaptive.horizontalPadding,
-                            end = adaptive.horizontalPadding,
-                            top = 6.dp,
-                            bottom = navBottom + 96.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        detailError?.let { error ->
+                    GlassScrollContainerScope {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = adaptive.horizontalPadding,
+                                end = adaptive.horizontalPadding,
+                                top = 6.dp,
+                                bottom = navBottom + 108.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            detailError?.let { error ->
+                                item {
+                                    SfDetailErrorCard(
+                                        error = error,
+                                        onRetry = { viewModel.loadBookDetail(bookId) }
+                                    )
+                                }
+                            }
+
                             item {
-                                SfDetailErrorCard(
-                                    error = error,
-                                    onRetry = { viewModel.loadBookDetail(bookId) }
+                                GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
+                                    SfBookHeader(
+                                        title = title,
+                                        author = author,
+                                        cover = cover,
+                                        isSfBook = isSfBook,
+                                        detail = detail,
+                                        fallbackChapterCount = chapters.size,
+                                        onOpenAuthor = { onOpenAuthor(rawId, author) }
+                                    )
+                                }
+                            }
+
+                            item {
+                                SfBookMetricsCard(detail = detail)
+                            }
+
+                            val tags = detail?.tags.orEmpty()
+                            if (tags.isNotEmpty()) {
+                                item {
+                                    SfBookTagsRow(tags = tags)
+                                }
+                            }
+
+                            val introText = detail?.intro?.ifBlank { "暂无简介内容" } ?: "暂无简介内容"
+                            item {
+                                SfBookIntroCard(
+                                    introText = introText,
+                                    expanded = introExpanded,
+                                    onToggle = { introExpanded = !introExpanded }
                                 )
                             }
-                        }
 
-                        item {
-                            GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
-                                SfBookHeader(
-                                    title = title,
-                                    author = author,
-                                    cover = cover,
-                                    isSfBook = isSfBook,
-                                    detail = detail,
-                                    fallbackChapterCount = chapters.size,
-                                    onOpenAuthor = { onOpenAuthor(rawId, author) }
+                            item {
+                                SfBookCatalogPreviewCard(
+                                    latestChapterTitle = detail?.latestChapterTitle?.ifBlank { chapters.lastOrNull()?.title },
+                                    chapterCount = chapters.size,
+                                    onClick = { onOpenCatalog(targetBookId) }
                                 )
                             }
-                        }
 
-                        item {
-                            SfBookMetricsCard(detail = detail)
-                        }
-
-                        val tags = detail?.tags.orEmpty()
-                        if (tags.isNotEmpty()) {
-                            item {
-                                SfBookTagsRow(tags = tags)
-                            }
-                        }
-
-                        val introText = detail?.intro?.ifBlank { "暂无简介内容" } ?: "暂无简介内容"
-                        item {
-                            SfBookIntroCard(
-                                introText = introText,
-                                expanded = introExpanded,
-                                onToggle = { introExpanded = !introExpanded }
-                            )
-                        }
-
-                        item {
-                            SfBookCatalogPreviewCard(
-                                latestChapterTitle = detail?.latestChapterTitle?.ifBlank { chapters.lastOrNull()?.title },
-                                chapterCount = chapters.size,
-                                onClick = { onOpenCatalog(targetBookId) }
-                            )
-                        }
-
-                        if (isSfBook) {
-                            item {
-                                GlassCapsuleButton(
-                                    text = "看看收录这部作品的相关书单",
-                                    onClick = { onOpenRelatedLists(bookId) },
-                                    filled = false,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            item {
-                                SfBookCommentsSection(
-                                    comments = comments,
-                                    isLoading = isCommentsLoading,
-                                    isLoadingMore = isCommentsLoadingMore,
-                                    hasMore = commentsHasMore,
-                                    error = commentsError,
-                                    onRetryInitial = { viewModel.loadComments(bookId) },
-                                    onLoadMore = { viewModel.loadMoreComments() }
-                                )
+                            if (isSfBook) {
+                                item {
+                                    GlassCapsuleButton(
+                                        text = "看看收录这部作品的相关书单",
+                                        onClick = { onOpenRelatedLists(bookId) },
+                                        filled = false,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                item {
+                                    SfBookCommentsSection(
+                                        comments = comments,
+                                        isLoading = isCommentsLoading,
+                                        isLoadingMore = isCommentsLoadingMore,
+                                        hasMore = commentsHasMore,
+                                        error = commentsError,
+                                        onRetryInitial = { viewModel.loadComments(bookId) },
+                                        onLoadMore = { viewModel.loadMoreComments() }
+                                    )
+                                }
                             }
                         }
                     }
@@ -465,6 +488,16 @@ fun SfBookDetailScreen(
                 }
             }
         }
+    }
+
+    if (showCloudShelf) {
+        SfCloudShelfSheet(
+            bookTitle = title,
+            state = cloudShelf,
+            onDismiss = { showCloudShelf = false },
+            onRetry = { viewModel.loadCloudShelves(bookId) },
+            onSelect = viewModel::addToCloudShelf
+        )
     }
 
     if (showTools) {
@@ -528,7 +561,7 @@ private fun SfBookHeader(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val pillBg = if (isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.05f)
 
     Row(
@@ -745,7 +778,7 @@ private fun SfBookIntroCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
 
     GlassSectionCard(
         title = "作品简介",
@@ -786,7 +819,7 @@ private fun SfBookCatalogPreviewCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
 
     GlassSectionCard(contentPadding = PaddingValues(0.dp)) {
         Row(
@@ -831,7 +864,7 @@ private fun SfBookCommentsSection(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val itemBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
 
     GlassSectionCard(
@@ -958,57 +991,82 @@ private fun SfBookDetailBottomBar(
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val inShelf = localBook?.inBookshelf == true
     val progress = localBook?.readingProgressPercent?.toInt() ?: 0
     val readingIndex = localBook?.currentReadingChapterIndex ?: 0
 
-    LiquidGlassBox(
+    // 悬浮液态玻璃底栏外层触摸屏障：阻断按钮边缘及留白缝隙处的触摸事件穿透到后方 LazyColumn（防止误触相关书单），
+    // 同时保持内部按钮在 Main 阶段优先响应点击，且不向无障碍语义树添加虚假可点击节点。
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        cornerRadius = 28.dp,
-        widgetSize = GlassWidgetSize.SMALL,
-        sceneType = GlassSceneType.IMMERSIVE,
-        interactive = true,
-        shadowElevation = 14.dp
+            .zIndex(1f)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
-        Row(
+        LiquidGlassBox(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            cornerRadius = 28.dp,
+            widgetSize = GlassWidgetSize.SMALL,
+            sceneType = GlassSceneType.IMMERSIVE,
+            interactive = true,
+            transparencyLevel = 0.96f,
+            shadowElevation = 14.dp,
+            backdropPolicy = GlassBackdropPolicy.AUTO
         ) {
-            GlassCircleButton(
-                icon = if (inShelf) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                contentDescription = if (inShelf) "已在书架" else "加入书架",
-                onClick = onToggleBookshelf,
-                size = 42.dp,
-                tint = if (inShelf) accentText else primaryText
-            )
-            GlassCircleButton(
-                icon = Icons.Rounded.Download,
-                contentDescription = "下载与导出",
-                onClick = onShowTools,
-                size = 42.dp,
-                tint = primaryText
-            )
-            GlassCircleButton(
-                icon = Icons.Rounded.Menu,
-                contentDescription = "章节目录",
-                onClick = onOpenCatalog,
-                size = 42.dp,
-                tint = primaryText
-            )
-            GlassCapsuleButton(
-                text = if (progress > 0) "继续(${readingIndex + 1}章)" else "开始阅读",
-                onClick = onOpenReader,
-                filled = true,
-                icon = Icons.Rounded.PlayArrow,
-                modifier = Modifier.weight(1f)
-            )
+            CompositionLocalProvider(LocalInsideGlassOverlay provides true) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCircleButton(
+                        icon = if (inShelf) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                        contentDescription = if (inShelf) "已在书架" else "加入书架",
+                        onClick = onToggleBookshelf,
+                        size = 42.dp,
+                        tint = if (inShelf) accentText else primaryText
+                    )
+                    GlassCircleButton(
+                        icon = Icons.Rounded.Download,
+                        contentDescription = "下载与导出",
+                        onClick = onShowTools,
+                        size = 42.dp,
+                        tint = primaryText
+                    )
+                    GlassCircleButton(
+                        icon = Icons.Rounded.Menu,
+                        contentDescription = "章节目录",
+                        onClick = onOpenCatalog,
+                        size = 42.dp,
+                        tint = primaryText
+                    )
+                    GlassCapsuleButton(
+                        text = if (progress > 0) "继续(${readingIndex + 1}章)" else "开始阅读",
+                        onClick = onOpenReader,
+                        filled = true,
+                        icon = Icons.Rounded.PlayArrow,
+                        modifier = Modifier.weight(1f),
+                        height = 44.dp
+                    )
+                }
+            }
         }
     }
 }

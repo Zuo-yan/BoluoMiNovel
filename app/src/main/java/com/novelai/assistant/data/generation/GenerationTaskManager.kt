@@ -15,6 +15,7 @@ import com.novelai.assistant.data.repository.OutlineRepository
 import com.novelai.assistant.data.repository.TaskScene
 import com.novelai.assistant.data.repository.UsageRepository
 import com.novelai.assistant.domain.ContinuationLengthMode
+import com.novelai.assistant.domain.ContinuationTextSanitizer
 import com.novelai.assistant.domain.OutlineBeat
 import com.novelai.assistant.domain.PromptBuilder
 import com.novelai.assistant.domain.WorkshopStyleMode
@@ -59,7 +60,10 @@ data class BackgroundGenerationState(
     val error: String? = null,
     val continuousCount: Int = 0,
     val savedChapterId: String? = null,
-    val activeBeatIndex: Int? = null
+    val activeBeatIndex: Int? = null,
+    val useOutline: Boolean = true,
+    val isThinking: Boolean = false,
+    val previousDraftSnapshot: String? = null
 ) {
     val isRunning: Boolean get() = status == GenerationTaskStatus.RUNNING
     val hasDraft: Boolean get() = text.isNotBlank()
@@ -96,6 +100,12 @@ class GenerationTaskManager @Inject constructor(
 
     private var activeJob: Job? = null
 
+    private sealed interface StreamTaskMode {
+        data object Fresh : StreamTaskMode
+        data class Continue(val initialDraft: String) : StreamTaskMode
+        data class Revise(val sourceDraft: String, val revisionInstruction: String) : StreamTaskMode
+    }
+
     fun startGenerate(
         book: BookEntity,
         parent: ChapterEntity,
@@ -105,18 +115,20 @@ class GenerationTaskManager @Inject constructor(
         lengthMode: ContinuationLengthMode,
         customTitle: String,
         continuousCount: Int,
-        activeOutlineBeat: OutlineBeat? = null
+        activeOutlineBeat: OutlineBeat? = null,
+        useOutline: Boolean = true
     ): String? = launchGenerationStream(
         book = book,
         parent = parent,
-        initialDraft = "",
+        mode = StreamTaskMode.Fresh,
         instruction = instruction,
         useWorkshopCraft = useWorkshopCraft,
         styleMode = styleMode,
         lengthMode = lengthMode,
         customTitle = customTitle,
         continuousCount = continuousCount,
-        activeOutlineBeat = activeOutlineBeat
+        activeOutlineBeat = activeOutlineBeat,
+        useOutline = useOutline
     )
 
     fun startContinueGenerating(
@@ -129,31 +141,77 @@ class GenerationTaskManager @Inject constructor(
         lengthMode: ContinuationLengthMode,
         customTitle: String,
         continuousCount: Int,
-        activeOutlineBeat: OutlineBeat? = null
+        activeOutlineBeat: OutlineBeat? = null,
+        useOutline: Boolean = true
     ): String? = launchGenerationStream(
         book = book,
         parent = parent,
-        initialDraft = currentDraft,
+        mode = StreamTaskMode.Continue(currentDraft),
         instruction = instruction,
         useWorkshopCraft = useWorkshopCraft,
         styleMode = styleMode,
         lengthMode = lengthMode,
         customTitle = customTitle,
         continuousCount = continuousCount,
-        activeOutlineBeat = activeOutlineBeat
+        activeOutlineBeat = activeOutlineBeat,
+        useOutline = useOutline
     )
 
-    private fun launchGenerationStream(
+    fun startReviseDraft(
         book: BookEntity,
         parent: ChapterEntity,
-        initialDraft: String,
+        currentDraft: String,
+        revisionInstruction: String,
         instruction: String,
         useWorkshopCraft: Boolean,
         styleMode: WorkshopStyleMode,
         lengthMode: ContinuationLengthMode,
         customTitle: String,
         continuousCount: Int,
-        activeOutlineBeat: OutlineBeat? = null
+        activeOutlineBeat: OutlineBeat? = null,
+        useOutline: Boolean = true
+    ): String? = launchGenerationStream(
+        book = book,
+        parent = parent,
+        mode = StreamTaskMode.Revise(currentDraft, revisionInstruction),
+        instruction = instruction,
+        useWorkshopCraft = useWorkshopCraft,
+        styleMode = styleMode,
+        lengthMode = lengthMode,
+        customTitle = customTitle,
+        continuousCount = continuousCount,
+        activeOutlineBeat = activeOutlineBeat,
+        useOutline = useOutline
+    )
+
+    fun undoLastRevision(bookId: String) {
+        _state.update { cur ->
+            if (cur != null && cur.bookId == bookId && !cur.isRunning && !cur.previousDraftSnapshot.isNullOrBlank()) {
+                cur.copy(
+                    text = cur.previousDraftSnapshot,
+                    previousDraftSnapshot = null,
+                    status = GenerationTaskStatus.COMPLETED,
+                    error = null,
+                    isThinking = false
+                )
+            } else {
+                cur
+            }
+        }
+    }
+
+    private fun launchGenerationStream(
+        book: BookEntity,
+        parent: ChapterEntity,
+        mode: StreamTaskMode,
+        instruction: String,
+        useWorkshopCraft: Boolean,
+        styleMode: WorkshopStyleMode,
+        lengthMode: ContinuationLengthMode,
+        customTitle: String,
+        continuousCount: Int,
+        activeOutlineBeat: OutlineBeat? = null,
+        useOutline: Boolean = true
     ): String? {
         val active = aiConfigRepository.resolveActive(TaskScene.CONTINUATION)
             ?: return "尚未配置「续写场景」模型，请到设置页配置"
@@ -163,6 +221,11 @@ class GenerationTaskManager @Inject constructor(
         val modelLabel = "${provider.providerName} · ${effectiveModel.ifBlank { "未命名模型" }}"
         val trimmedInstruction = instruction.trim()
         val taskId = UUID.randomUUID().toString()
+        val initialVisibleText = when (mode) {
+            is StreamTaskMode.Continue -> mode.initialDraft
+            is StreamTaskMode.Fresh, is StreamTaskMode.Revise -> ""
+        }
+        val snapshotDraft = (mode as? StreamTaskMode.Revise)?.sourceDraft
 
         activeJob?.cancel()
         GenerationForegroundService.cancelCompletionNotification(context)
@@ -175,27 +238,34 @@ class GenerationTaskManager @Inject constructor(
             parentChapterTitle = parent.title,
             modelLabel = modelLabel,
             status = GenerationTaskStatus.RUNNING,
-            text = initialDraft,
+            text = initialVisibleText,
             customTitle = customTitle,
             instruction = instruction,
             useWorkshopCraft = useWorkshopCraft,
             styleMode = styleMode,
             lengthMode = lengthMode,
             continuousCount = continuousCount,
-            activeBeatIndex = activeOutlineBeat?.index
+            activeBeatIndex = if (useOutline) activeOutlineBeat?.index else null,
+            useOutline = useOutline,
+            isThinking = false,
+            previousDraftSnapshot = snapshotDraft
         )
         startForegroundServiceSafe()
 
         activeJob = appScope.launch {
-            val builder = StringBuilder(initialDraft)
-            val initialLength = builder.length
+            val streamBuffer = StringBuilder()
+            var latestSanitizedNewText = ""
             var encounteredError: String? = null
             var wasCancelled = false
 
             try {
-                val loadedParent = ensureReadableParent(parent) ?: run {
-                    encounteredError = "本章尚无正文，请先在阅读器打开或下载后再续写"
-                    return@launch
+                val loadedParent = if (mode is StreamTaskMode.Revise) {
+                    ensureReadableParent(parent) ?: parent
+                } else {
+                    ensureReadableParent(parent) ?: run {
+                        encounteredError = "本章尚无正文，请先在阅读器打开或下载后再续写"
+                        return@launch
+                    }
                 }
                 if (loadedParent.title != parent.title) {
                     _state.update { cur ->
@@ -203,73 +273,94 @@ class GenerationTaskManager @Inject constructor(
                     }
                 }
 
-                val lineage = bookRepository.getChapterLineage(book.id, loadedParent.id)
-                    .filter { it.content.isNotBlank() }
-                val previous = if (lineage.isNotEmpty()) {
-                    lineage
-                } else {
-                    bookRepository.getChapters(book.id)
-                        .filter { it.chapterIndex <= loadedParent.chapterIndex && it.content.isNotBlank() }
-                }
-
-                val outline = runCatching { outlineRepository.getOutline(book.id) }.getOrNull()
-                val chapterSummaries = runCatching {
-                    storyMemoryService.getValidSummaryMap(book.id, previous)
-                }.getOrDefault(emptyMap())
-                val beatCue = activeOutlineBeat?.toContinuationInstruction().orEmpty()
-                val planCue = outline?.takeIf { it.useInContinuation }?.upcomingPlan.orEmpty()
-                val outlineCue = listOf(beatCue, planCue).filter { it.isNotBlank() }.joinToString("\n")
-
-                val retrievedSnippets = retrieveContextSnippets(
-                    bookId = book.id,
-                    loadedParent = loadedParent,
-                    previous = previous,
-                    instructionText = trimmedInstruction,
-                    outlineCue = outlineCue,
-                    draftTail = initialDraft
-                )
-                _state.update { cur ->
-                    if (cur?.taskId == taskId) {
-                        cur.copy(
-                            retrievedTitles = retrievedSnippets.map { it.chapter.title },
-                            retrievedUsedEmbedding = retrievedSnippets.any { it.usedEmbedding }
+                val messages: List<ChatMessage> = when (mode) {
+                    is StreamTaskMode.Revise -> {
+                        PromptBuilder.reviseDraftMessages(
+                            book = book,
+                            parentChapter = loadedParent,
+                            currentDraft = mode.sourceDraft,
+                            revisionInstruction = mode.revisionInstruction,
+                            useWorkshopCraft = useWorkshopCraft,
+                            styleMode = styleMode,
+                            lengthMode = lengthMode
                         )
-                    } else {
-                        cur
                     }
-                }
+                    is StreamTaskMode.Continue, is StreamTaskMode.Fresh -> {
+                        val lineage = bookRepository.getChapterLineage(book.id, loadedParent.id)
+                            .filter { it.content.isNotBlank() }
+                        val previous = if (lineage.isNotEmpty()) {
+                            lineage
+                        } else {
+                            bookRepository.getChapters(book.id)
+                                .filter { it.chapterIndex <= loadedParent.chapterIndex && it.content.isNotBlank() }
+                        }
 
-                val targetTitle = customTitle.trim()
-                val messages: List<ChatMessage> = if (initialDraft.isNotEmpty()) {
-                    PromptBuilder.continueGeneratingMessages(
-                        book = book,
-                        parentChapter = loadedParent,
-                        previousChapters = previous,
-                        currentDraft = initialDraft,
-                        instruction = trimmedInstruction,
-                        useWorkshopCraft = useWorkshopCraft,
-                        styleMode = styleMode,
-                        lengthMode = lengthMode,
-                        retrievedSnippets = retrievedSnippets,
-                        outline = outline,
-                        chapterSummaries = chapterSummaries,
-                        targetChapterTitle = targetTitle,
-                        activeOutlineBeat = activeOutlineBeat
-                    )
-                } else {
-                    PromptBuilder.continuationMessages(
-                        book = book,
-                        previousChapters = previous,
-                        instruction = trimmedInstruction,
-                        useWorkshopCraft = useWorkshopCraft,
-                        styleMode = styleMode,
-                        lengthMode = lengthMode,
-                        retrievedSnippets = retrievedSnippets,
-                        outline = outline,
-                        chapterSummaries = chapterSummaries,
-                        targetChapterTitle = targetTitle,
-                        activeOutlineBeat = activeOutlineBeat
-                    )
+                        val outline = if (useOutline) {
+                            runCatching { outlineRepository.getOutline(book.id) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val effectiveBeat = if (useOutline && outline?.useInContinuation != false) activeOutlineBeat else null
+                        val chapterSummaries = runCatching {
+                            storyMemoryService.getValidSummaryMap(book.id, previous)
+                        }.getOrDefault(emptyMap())
+                        val beatCue = effectiveBeat?.toContinuationInstruction().orEmpty()
+                        val planCue = outline?.takeIf { it.useInContinuation }?.upcomingPlan.orEmpty()
+                        val outlineCue = listOf(beatCue, planCue).filter { it.isNotBlank() }.joinToString("\n")
+
+                        val draftTailForRag = (mode as? StreamTaskMode.Continue)?.initialDraft.orEmpty()
+                        val retrievedSnippets = retrieveContextSnippets(
+                            bookId = book.id,
+                            loadedParent = loadedParent,
+                            previous = previous,
+                            instructionText = trimmedInstruction,
+                            outlineCue = outlineCue,
+                            draftTail = draftTailForRag
+                        )
+                        _state.update { cur ->
+                            if (cur?.taskId == taskId) {
+                                cur.copy(
+                                    retrievedTitles = retrievedSnippets.map { it.chapter.title },
+                                    retrievedUsedEmbedding = retrievedSnippets.any { it.usedEmbedding }
+                                )
+                            } else {
+                                cur
+                            }
+                        }
+
+                        val targetTitle = customTitle.trim()
+                        if (mode is StreamTaskMode.Continue && mode.initialDraft.isNotEmpty()) {
+                            PromptBuilder.continueGeneratingMessages(
+                                book = book,
+                                parentChapter = loadedParent,
+                                previousChapters = previous,
+                                currentDraft = mode.initialDraft,
+                                instruction = trimmedInstruction,
+                                useWorkshopCraft = useWorkshopCraft,
+                                styleMode = styleMode,
+                                lengthMode = lengthMode,
+                                retrievedSnippets = retrievedSnippets,
+                                outline = outline,
+                                chapterSummaries = chapterSummaries,
+                                targetChapterTitle = targetTitle,
+                                activeOutlineBeat = effectiveBeat
+                            )
+                        } else {
+                            PromptBuilder.continuationMessages(
+                                book = book,
+                                previousChapters = previous,
+                                instruction = trimmedInstruction,
+                                useWorkshopCraft = useWorkshopCraft,
+                                styleMode = styleMode,
+                                lengthMode = lengthMode,
+                                retrievedSnippets = retrievedSnippets,
+                                outline = outline,
+                                chapterSummaries = chapterSummaries,
+                                targetChapterTitle = targetTitle,
+                                activeOutlineBeat = effectiveBeat
+                            )
+                        }
+                    }
                 }
 
                 var promptTokens = 0L
@@ -281,9 +372,22 @@ class GenerationTaskManager @Inject constructor(
                     .collect { event ->
                         when (event) {
                             is StreamEvent.Delta -> {
-                                builder.append(event.text)
+                                streamBuffer.append(event.text)
+                                val stripped = ContinuationTextSanitizer.stripThinkingBlocks(streamBuffer.toString())
+                                val cleanedNew = ContinuationTextSanitizer
+                                    .cleanLeadingChapterNoise(stripped.visibleText)
+                                    .let { if (mode is StreamTaskMode.Continue) it else it.trimStart('\r', '\n') }
+                                latestSanitizedNewText = cleanedNew
+                                val combinedText = when (mode) {
+                                    is StreamTaskMode.Continue -> mode.initialDraft + cleanedNew
+                                    is StreamTaskMode.Fresh, is StreamTaskMode.Revise -> cleanedNew
+                                }
                                 _state.update { cur ->
-                                    if (cur?.taskId == taskId) cur.copy(text = builder.toString()) else cur
+                                    if (cur?.taskId == taskId) {
+                                        cur.copy(text = combinedText, isThinking = stripped.isThinking)
+                                    } else {
+                                        cur
+                                    }
                                 }
                             }
                             is StreamEvent.Usage -> {
@@ -298,11 +402,19 @@ class GenerationTaskManager @Inject constructor(
             } catch (e: CancellationException) {
                 wasCancelled = true
             } catch (t: Throwable) {
-                val prefix = if (initialDraft.isNotEmpty()) "续接中断" else "生成中断"
+                val prefix = when (mode) {
+                    is StreamTaskMode.Continue -> "续接中断"
+                    is StreamTaskMode.Revise -> "精修中断"
+                    is StreamTaskMode.Fresh -> "生成中断"
+                }
                 encounteredError = "$prefix：${t.message ?: t.javaClass.simpleName}"
             } finally {
-                if (!wasCancelled && builder.length == initialLength && encounteredError == null) {
-                    encounteredError = if (initialDraft.isNotEmpty()) "未收到新增内容，请重试" else "未收到任何内容，请重试"
+                if (!wasCancelled && latestSanitizedNewText.isBlank() && encounteredError == null) {
+                    encounteredError = when (mode) {
+                        is StreamTaskMode.Continue -> "未收到新增内容，请重试"
+                        is StreamTaskMode.Revise -> "润色精修未收到有效内容，已保留原草稿"
+                        is StreamTaskMode.Fresh -> "未收到任何内容，请重试"
+                    }
                 }
                 _state.update { cur ->
                     if (cur?.taskId != taskId) return@update cur
@@ -311,13 +423,25 @@ class GenerationTaskManager @Inject constructor(
                         wasCancelled -> GenerationTaskStatus.CANCELLED
                         else -> GenerationTaskStatus.COMPLETED
                     }
-                    if (nextStatus == GenerationTaskStatus.CANCELLED && builder.isBlank()) {
+                    val finalText = when {
+                        mode is StreamTaskMode.Revise && latestSanitizedNewText.isBlank() -> mode.sourceDraft
+                        mode is StreamTaskMode.Continue -> mode.initialDraft + latestSanitizedNewText
+                        else -> latestSanitizedNewText
+                    }
+                    val finalSnapshot = if (mode is StreamTaskMode.Revise && latestSanitizedNewText.isBlank()) {
+                        null
+                    } else {
+                        cur.previousDraftSnapshot
+                    }
+                    if (nextStatus == GenerationTaskStatus.CANCELLED && finalText.isBlank()) {
                         null
                     } else {
                         cur.copy(
-                            text = builder.toString(),
+                            text = finalText,
                             status = nextStatus,
-                            error = encounteredError
+                            error = encounteredError,
+                            isThinking = false,
+                            previousDraftSnapshot = finalSnapshot
                         )
                     }
                 }
@@ -370,13 +494,24 @@ class GenerationTaskManager @Inject constructor(
     fun stop() {
         val cur = _state.value ?: return
         activeJob?.cancel()
-        if (!cur.hasDraft) {
+        if (!cur.hasDraft && cur.previousDraftSnapshot.isNullOrBlank()) {
             _state.value = null
             GenerationForegroundService.stopService(context)
         } else {
             _state.update { state ->
                 if (state?.taskId == cur.taskId && state.isRunning) {
-                    state.copy(status = GenerationTaskStatus.CANCELLED)
+                    val restoredText = if (state.text.isBlank() && !state.previousDraftSnapshot.isNullOrBlank()) {
+                        state.previousDraftSnapshot
+                    } else {
+                        state.text
+                    }
+                    val restoredSnapshot = if (state.text.isBlank()) null else state.previousDraftSnapshot
+                    state.copy(
+                        text = restoredText,
+                        previousDraftSnapshot = restoredSnapshot,
+                        status = GenerationTaskStatus.CANCELLED,
+                        isThinking = false
+                    )
                 } else {
                     state
                 }

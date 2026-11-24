@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.generation.BackgroundGenerationState
 import com.novelai.assistant.data.generation.GenerationNavBus
 import com.novelai.assistant.data.generation.GenerationTaskManager
+import com.novelai.assistant.data.prefs.AppAccentColor
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
 import com.novelai.assistant.data.tts.ListeningNavBus
@@ -35,6 +36,10 @@ class AppViewModel @Inject constructor(
     val appThemeMode: StateFlow<AppThemeMode> = readingPreferencesRepository.settings
         .map { it.appThemeMode }
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppThemeMode.FOLLOW_SYSTEM)
+
+    val appAccentColor: StateFlow<AppAccentColor> = readingPreferencesRepository.settings
+        .map { it.appAccentColor }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppAccentColor.INDIGO)
 
     val ttsSpeaking: StateFlow<Boolean> = ttsPlayer.speaking
     val ttsPaused: StateFlow<Boolean> = ttsPlayer.paused

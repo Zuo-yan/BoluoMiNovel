@@ -1,4 +1,4 @@
-"""Check the production 1->2 SQL against Room's exported schemas without Android dependencies."""
+"""Check production migration SQL against Room's exported schemas without Android dependencies."""
 import json
 import re
 import sqlite3
@@ -15,7 +15,14 @@ db.execute("INSERT INTO books VALUES ('original', '本地旧书', '作者', NULL
 db.execute("INSERT INTO chapters VALUES ('old-ch', 'original', 0, '第一章', '保留的正文', 'ORIGINAL', NULL, NULL, 1, 100)")
 db.execute("INSERT INTO chapters VALUES ('failed-ch', 'original', 1, '第二章', '（本章抓取失败：未登录）', 'ORIGINAL', NULL, NULL, 0, 100)")
 source = (root / "app/src/main/java/com/novelai/assistant/data/db/NovelDatabase.kt").read_text(encoding="utf-8")
-statements = re.findall(r'db\.execSQL\("([^"\n]+)"\)', source)
+
+
+def migration_sql(migration):
+    body = source.split(f"val SF_MIGRATION_{migration} =", 1)[1].split("\nval ", 1)[0]
+    return re.findall(r'db\.execSQL\(\s*"([^"\n]+)"\s*\)', body)
+
+
+statements = migration_sql("1_2")
 assert len(statements) == 5, "Review changed migration statements"
 with db:
     for sql in statements:
@@ -37,3 +44,22 @@ assert db.execute("SELECT content FROM chapters WHERE id='cached'").fetchone()[0
 assert db.execute("SELECT content FROM chapters WHERE id='pinned'").fetchone()[0] == "下载正文"
 assert db.execute("SELECT content FROM chapters WHERE id='old-ch'").fetchone()[0] == "保留的正文"
 print("PASS: Room 1->2 schema, retained book/progress/favorite, failed-text cleanup, cache clear preserves downloads and local books")
+
+db5 = sqlite3.connect(":memory:")
+schema5 = json.loads((schemas / "5.json").read_text(encoding="utf-8"))["database"]
+schema6 = json.loads((schemas / "6.json").read_text(encoding="utf-8"))["database"]
+book5 = next(entity for entity in schema5["entities"] if entity["tableName"] == "books")
+book6 = next(entity for entity in schema6["entities"] if entity["tableName"] == "books")
+db5.execute(book5["createSql"].replace("${TABLE_NAME}", "books"))
+db5.execute(book6["createSql"].replace("${TABLE_NAME}", "expected"))
+db5.execute("INSERT INTO books VALUES ('old', '旧书', '', NULL, '', 'LOCAL_TXT', 1, 0, 50, '默认', 100, 200, 1)")
+db5.execute("INSERT INTO books VALUES ('remote', '远程', '', NULL, '', 'BOLUOBAO', 1, 0, 20, '默认', 220, 260, 0)")
+for sql in migration_sql("5_6"):
+    db5.execute(sql)
+assert db5.execute("PRAGMA table_info(books)").fetchall() == db5.execute("PRAGMA table_info(expected)").fetchall()
+assert db5.execute("SELECT title, lastReadAt, COALESCE(bookshelfAddedAt, createdAt) FROM books WHERE id='old'").fetchone() == ("旧书", 200, 100)
+toggle = re.search(r'@Query\("""\s*(UPDATE books SET inBookshelf.*?)"""\)\s+suspend fun updateInBookshelf', dao, re.DOTALL).group(1)
+for flag, at, recorded in [(1, 300, 300), (1, 400, 300), (0, 500, None), (1, 600, 600)]:
+    db5.execute(toggle, {"bookId": "remote", "inBookshelf": flag, "addedAt": at})
+    assert db5.execute("SELECT inBookshelf, bookshelfAddedAt, lastReadAt FROM books WHERE id='remote'").fetchone() == (flag, recorded, 260)
+print("PASS: Room 5->6 schema, legacy fallback, and idempotent shelf timestamps")

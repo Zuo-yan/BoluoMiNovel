@@ -19,8 +19,10 @@ import com.novelai.assistant.R
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -40,6 +42,7 @@ class TtsPlaybackService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSessionCompat? = null
     private lateinit var notificationManager: NotificationManager
+    private var stopServiceDebounceJob: Job? = null
 
     private enum class TransportAction {
         PLAY, PAUSE, PREVIOUS, NEXT, STOP
@@ -48,6 +51,7 @@ class TtsPlaybackService : Service() {
     private data class PlaybackMeta(
         val speaking: Boolean,
         val paused: Boolean,
+        val isSwitchingChapter: Boolean,
         val rate: Float,
         val position: Int,
         val totalParagraphs: Int
@@ -56,6 +60,7 @@ class TtsPlaybackService : Service() {
     private data class MediaSnapshot(
         val isSpeaking: Boolean,
         val isPaused: Boolean,
+        val isSwitchingChapter: Boolean,
         val rate: Float,
         val bookId: String,
         val bookTitle: String,
@@ -63,7 +68,7 @@ class TtsPlaybackService : Service() {
         val position: Int,
         val totalParagraphs: Int
     ) {
-        val isActive: Boolean get() = isSpeaking || isPaused
+        val isActive: Boolean get() = isSpeaking || isPaused || isSwitchingChapter
     }
 
     override fun onCreate() {
@@ -106,6 +111,8 @@ class TtsPlaybackService : Service() {
             ACTION_UPDATE_STATE, null -> {
                 val snapshot = currentMediaSnapshot()
                 if (snapshot.isActive) {
+                    stopServiceDebounceJob?.cancel()
+                    stopServiceDebounceJob = null
                     notificationManager.notify(NOTIFICATION_ID, buildNotification(snapshot))
                     updatePlaybackState(snapshot)
                 }
@@ -121,6 +128,8 @@ class TtsPlaybackService : Service() {
             TransportAction.PREVIOUS -> ttsPlayer.playPreviousChapterAuto()
             TransportAction.NEXT -> ttsPlayer.playNextChapterAuto()
             TransportAction.STOP -> {
+                stopServiceDebounceJob?.cancel()
+                stopServiceDebounceJob = null
                 ttsPlayer.stop()
                 ttsPlayer.resetTimer()
                 stopForegroundAndSelf()
@@ -131,6 +140,7 @@ class TtsPlaybackService : Service() {
     private fun currentMediaSnapshot(): MediaSnapshot = MediaSnapshot(
         isSpeaking = ttsPlayer.speaking.value,
         isPaused = ttsPlayer.paused.value,
+        isSwitchingChapter = ttsPlayer.isSwitchingChapter.value,
         rate = ttsPlayer.rate.value,
         bookId = ttsPlayer.currentBookId.value,
         bookTitle = ttsPlayer.currentBookTitle.value,
@@ -140,14 +150,24 @@ class TtsPlaybackService : Service() {
     )
 
     private fun observePlayerState() {
-        val playbackFlow = combine(
+        val activeStateFlow = combine(
             ttsPlayer.speaking,
             ttsPlayer.paused,
+            ttsPlayer.isSwitchingChapter
+        ) { speaking, paused, switching ->
+            Triple(speaking, paused, switching)
+        }
+
+        val progressFlow = combine(
             ttsPlayer.rate,
             ttsPlayer.position,
             ttsPlayer.totalParagraphs
-        ) { speaking, paused, rate, position, totalParagraphs ->
-            PlaybackMeta(speaking, paused, rate, position, totalParagraphs)
+        ) { rate, position, totalParagraphs ->
+            Triple(rate, position, totalParagraphs)
+        }
+
+        val playbackFlow = combine(activeStateFlow, progressFlow) { (speaking, paused, switching), (rate, position, totalParagraphs) ->
+            PlaybackMeta(speaking, paused, switching, rate, position, totalParagraphs)
         }
 
         val metadataFlow = combine(
@@ -163,6 +183,7 @@ class TtsPlaybackService : Service() {
                 MediaSnapshot(
                     isSpeaking = playback.speaking,
                     isPaused = playback.paused,
+                    isSwitchingChapter = playback.isSwitchingChapter,
                     rate = playback.rate,
                     bookId = bookId,
                     bookTitle = bookTitle,
@@ -174,10 +195,20 @@ class TtsPlaybackService : Service() {
                 .distinctUntilChanged()
                 .collect { snapshot ->
                     if (snapshot.isActive) {
+                        stopServiceDebounceJob?.cancel()
+                        stopServiceDebounceJob = null
                         notificationManager.notify(NOTIFICATION_ID, buildNotification(snapshot))
                         updatePlaybackState(snapshot)
-                    } else {
-                        stopForegroundAndSelf()
+                    } else if (stopServiceDebounceJob?.isActive != true) {
+                        stopServiceDebounceJob = serviceScope.launch {
+                            delay(STOP_SERVICE_DEBOUNCE_MS)
+                            val stillActive = ttsPlayer.speaking.value ||
+                                ttsPlayer.paused.value ||
+                                ttsPlayer.isSwitchingChapter.value
+                            if (!stillActive) {
+                                stopForegroundAndSelf()
+                            }
+                        }
                     }
                 }
         }
@@ -331,6 +362,8 @@ class TtsPlaybackService : Service() {
     }
 
     fun stopForegroundAndSelf() {
+        stopServiceDebounceJob?.cancel()
+        stopServiceDebounceJob = null
         clearForegroundNotification()
         stopSelf()
     }
@@ -362,5 +395,6 @@ class TtsPlaybackService : Service() {
         const val ACTION_UPDATE_STATE = "com.novelai.assistant.action.TTS_UPDATE_STATE"
 
         const val EXTRA_BOOK_ID = "EXTRA_BOOK_ID"
+        private const val STOP_SERVICE_DEBOUNCE_MS = 1200L
     }
 }

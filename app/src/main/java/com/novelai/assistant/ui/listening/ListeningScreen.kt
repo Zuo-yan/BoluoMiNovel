@@ -94,10 +94,12 @@ import com.novelai.assistant.ui.bookshelf.BookCover
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveGlassSheet
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
+import com.novelai.assistant.ui.components.GlassBackdropPolicy
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassFilterPill
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
@@ -143,7 +145,7 @@ fun ListeningScreen(
 
     val primaryInk = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryInk = if (isDark) Color(0xFFBEBECA) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentInk = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentInk = MaterialTheme.colorScheme.primary
 
     var showVoiceSheet by remember { mutableStateOf(false) }
     var showTimerSheet by remember { mutableStateOf(false) }
@@ -235,112 +237,116 @@ fun ListeningScreen(
                     spacing = adaptive.paneSpacing,
                     modifier = Modifier.fillMaxSize(),
                     primaryPane = {
-                        LiquidGlassBox(
-                            modifier = Modifier.fillMaxSize(),
-                            state = hazeState,
-                            cornerRadius = 28.dp,
-                            widgetSize = GlassWidgetSize.BIG,
-                            sceneType = GlassSceneType.IMMERSIVE,
-                            interactive = false,
-                            skipRenderLayer = true,
-                            shadowElevation = 10.dp
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 24.dp, vertical = 24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                        GlassScrollContainerScope {
+                            LiquidGlassBox(
+                                modifier = Modifier.fillMaxSize(),
+                                state = hazeState,
+                                cornerRadius = 28.dp,
+                                widgetSize = GlassWidgetSize.BIG,
+                                sceneType = GlassSceneType.GENERAL,
+                                interactive = false,
+                                skipRenderLayer = true,
+                                shadowElevation = 10.dp
                             ) {
-                                ListeningCoverArtwork(
-                                    book = currentBook,
-                                    width = 220.dp
-                                )
-                                Spacer(Modifier.height(22.dp))
-                                Text(
-                                    text = currentChapterTitle.ifBlank { "准备就绪" },
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = primaryInk,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                ChapterParagraphIndicator(
-                                    chapterIndex = currentChapterIndex,
-                                    positionFlow = viewModel.position,
-                                    textColor = secondaryInk
-                                )
-                                Spacer(Modifier.height(24.dp))
-                                GlassTransportControls(
-                                    isPlaying = isPlaying,
-                                    isDark = isDark,
-                                    primaryInk = primaryInk,
-                                    onPrevious = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.playPrevious()
-                                    },
-                                    onTogglePlayPause = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        viewModel.togglePlayPause()
-                                    },
-                                    onNext = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.playNext()
-                                    },
-                                    onStop = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        viewModel.stop()
-                                    }
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(horizontal = 24.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    ListeningCoverArtwork(
+                                        book = currentBook,
+                                        width = 220.dp
+                                    )
+                                    Spacer(Modifier.height(22.dp))
+                                    Text(
+                                        text = currentChapterTitle.ifBlank { "准备就绪" },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = primaryInk,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    ChapterParagraphIndicator(
+                                        chapterIndex = currentChapterIndex,
+                                        positionFlow = viewModel.position,
+                                        textColor = secondaryInk
+                                    )
+                                    Spacer(Modifier.height(24.dp))
+                                    GlassTransportControls(
+                                        isPlaying = isPlaying,
+                                        isDark = isDark,
+                                        primaryInk = primaryInk,
+                                        onPrevious = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.playPrevious()
+                                        },
+                                        onTogglePlayPause = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.togglePlayPause()
+                                        },
+                                        onNext = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.playNext()
+                                        },
+                                        onStop = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.stop()
+                                        }
+                                    )
+                                }
                             }
                         }
                     },
                     secondaryPane = {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
-                            CurrentParagraphCard(
-                                isPlaying = isPlaying,
-                                isDark = isDark,
-                                primaryInk = primaryInk,
-                                accentInk = accentInk,
-                                paragraphTextFlow = viewModel.currentParagraphText,
+                        GlassScrollContainerScope {
+                            Column(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 210.dp, max = 340.dp)
-                            )
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                CurrentParagraphCard(
+                                    isPlaying = isPlaying,
+                                    isDark = isDark,
+                                    primaryInk = primaryInk,
+                                    accentInk = accentInk,
+                                    paragraphTextFlow = viewModel.currentParagraphText,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 210.dp, max = 340.dp)
+                                )
 
-                            ttsLastError?.let { errMsg ->
-                                TtsNoticeBanner(
-                                    message = errMsg,
-                                    onDismiss = { viewModel.clearTtsError() }
+                                ttsLastError?.let { errMsg ->
+                                    TtsNoticeBanner(
+                                        message = errMsg,
+                                        onDismiss = { viewModel.clearTtsError() }
+                                    )
+                                }
+
+                                ListeningOptionGrid(
+                                    rate = rate,
+                                    timerMode = timerMode,
+                                    remainingSecondsFlow = viewModel.timerRemainingSeconds,
+                                    engineMode = engineMode,
+                                    voices = voices,
+                                    voiceName = voiceName,
+                                    aiVoice = aiVoice,
+                                    activeAiTtsLabel = activeAiTtsLabel,
+                                    isDark = isDark,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                    accentInk = accentInk,
+                                    onOpenSpeed = { showSpeedSheet = true },
+                                    onOpenTimer = { showTimerSheet = true },
+                                    onOpenVoice = { showVoiceSheet = true }
                                 )
                             }
-
-                            ListeningOptionGrid(
-                                rate = rate,
-                                timerMode = timerMode,
-                                remainingSecondsFlow = viewModel.timerRemainingSeconds,
-                                engineMode = engineMode,
-                                voices = voices,
-                                voiceName = voiceName,
-                                aiVoice = aiVoice,
-                                activeAiTtsLabel = activeAiTtsLabel,
-                                isDark = isDark,
-                                primaryInk = primaryInk,
-                                secondaryInk = secondaryInk,
-                                accentInk = accentInk,
-                                onOpenSpeed = { showSpeedSheet = true },
-                                onOpenTimer = { showTimerSheet = true },
-                                onOpenVoice = { showVoiceSheet = true }
-                            )
                         }
                     }
                 )
@@ -353,101 +359,103 @@ fun ListeningScreen(
                     .padding(padding)
                     .navigationBarsPadding()
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = adaptive.horizontalPadding, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Spacer(Modifier.height(8.dp))
-                    ListeningCoverArtwork(
-                        book = currentBook,
-                        width = 148.dp
-                    )
-
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        text = currentChapterTitle.ifBlank { "准备就绪" },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = primaryInk,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Spacer(Modifier.height(4.dp))
-                    ChapterParagraphIndicator(
-                        chapterIndex = currentChapterIndex,
-                        positionFlow = viewModel.position,
-                        textColor = secondaryInk
-                    )
-
-                    Spacer(Modifier.height(20.dp))
-                    CurrentParagraphCard(
-                        isPlaying = isPlaying,
-                        isDark = isDark,
-                        primaryInk = primaryInk,
-                        accentInk = accentInk,
-                        paragraphTextFlow = viewModel.currentParagraphText,
+                GlassScrollContainerScope {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(142.dp)
-                    )
-
-                    Spacer(Modifier.height(24.dp))
-                    GlassTransportControls(
-                        isPlaying = isPlaying,
-                        isDark = isDark,
-                        primaryInk = primaryInk,
-                        onPrevious = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.playPrevious()
-                        },
-                        onTogglePlayPause = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.togglePlayPause()
-                        },
-                        onNext = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            viewModel.playNext()
-                        },
-                        onStop = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.stop()
-                        }
-                    )
-
-                    ttsLastError?.let { errMsg ->
-                        Spacer(Modifier.height(14.dp))
-                        TtsNoticeBanner(
-                            message = errMsg,
-                            onDismiss = { viewModel.clearTtsError() }
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = adaptive.horizontalPadding, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        ListeningCoverArtwork(
+                            book = currentBook,
+                            width = 148.dp
                         )
+
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            text = currentChapterTitle.ifBlank { "准备就绪" },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = primaryInk,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Spacer(Modifier.height(4.dp))
+                        ChapterParagraphIndicator(
+                            chapterIndex = currentChapterIndex,
+                            positionFlow = viewModel.position,
+                            textColor = secondaryInk
+                        )
+
+                        Spacer(Modifier.height(20.dp))
+                        CurrentParagraphCard(
+                            isPlaying = isPlaying,
+                            isDark = isDark,
+                            primaryInk = primaryInk,
+                            accentInk = accentInk,
+                            paragraphTextFlow = viewModel.currentParagraphText,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(142.dp)
+                        )
+
+                        Spacer(Modifier.height(24.dp))
+                        GlassTransportControls(
+                            isPlaying = isPlaying,
+                            isDark = isDark,
+                            primaryInk = primaryInk,
+                            onPrevious = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.playPrevious()
+                            },
+                            onTogglePlayPause = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.togglePlayPause()
+                            },
+                            onNext = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.playNext()
+                            },
+                            onStop = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.stop()
+                            }
+                        )
+
+                        ttsLastError?.let { errMsg ->
+                            Spacer(Modifier.height(14.dp))
+                            TtsNoticeBanner(
+                                message = errMsg,
+                                onDismiss = { viewModel.clearTtsError() }
+                            )
+                        }
+
+                        Spacer(Modifier.height(24.dp))
+                        ListeningOptionGrid(
+                            rate = rate,
+                            timerMode = timerMode,
+                            remainingSecondsFlow = viewModel.timerRemainingSeconds,
+                            engineMode = engineMode,
+                            voices = voices,
+                            voiceName = voiceName,
+                            aiVoice = aiVoice,
+                            activeAiTtsLabel = activeAiTtsLabel,
+                            isDark = isDark,
+                            primaryInk = primaryInk,
+                            secondaryInk = secondaryInk,
+                            accentInk = accentInk,
+                            onOpenSpeed = { showSpeedSheet = true },
+                            onOpenTimer = { showTimerSheet = true },
+                            onOpenVoice = { showVoiceSheet = true }
+                        )
+
+                        Spacer(Modifier.height(28.dp))
                     }
-
-                    Spacer(Modifier.height(24.dp))
-                    ListeningOptionGrid(
-                        rate = rate,
-                        timerMode = timerMode,
-                        remainingSecondsFlow = viewModel.timerRemainingSeconds,
-                        engineMode = engineMode,
-                        voices = voices,
-                        voiceName = voiceName,
-                        aiVoice = aiVoice,
-                        activeAiTtsLabel = activeAiTtsLabel,
-                        isDark = isDark,
-                        primaryInk = primaryInk,
-                        secondaryInk = secondaryInk,
-                        accentInk = accentInk,
-                        onOpenSpeed = { showSpeedSheet = true },
-                        onOpenTimer = { showTimerSheet = true },
-                        onOpenVoice = { showVoiceSheet = true }
-                    )
-
-                    Spacer(Modifier.height(28.dp))
                 }
             }
         }
@@ -593,9 +601,11 @@ private fun GlassTransportControls(
         state = LocalGlassHazeState.current,
         cornerRadius = 32.dp,
         widgetSize = GlassWidgetSize.SMALL,
-        sceneType = GlassSceneType.IMMERSIVE,
-        interactive = true,
-        shadowElevation = 10.dp
+        sceneType = GlassSceneType.GENERAL,
+        interactive = false,
+        skipRenderLayer = true,
+        shadowElevation = 10.dp,
+        backdropPolicy = GlassBackdropPolicy.COMPOSE_STATIC
     ) {
         Row(
             modifier = Modifier
@@ -902,7 +912,6 @@ private fun ListenOptionPill(
     LiquidGlassBox(
         modifier = modifier
             .tactileScale(interactionSource, pressedScale = 0.96f)
-            .clip(RoundedCornerShape(18.dp))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null
@@ -914,9 +923,11 @@ private fun ListenOptionPill(
         cornerRadius = 18.dp,
         widgetSize = GlassWidgetSize.SMALL,
         sceneType = GlassSceneType.GENERAL,
-        interactive = true,
+        interactive = false,
+        skipRenderLayer = true,
         tint = highlightTint,
-        shadowElevation = 6.dp
+        shadowElevation = 6.dp,
+        backdropPolicy = GlassBackdropPolicy.COMPOSE_STATIC
     ) {
         Column(
             modifier = Modifier

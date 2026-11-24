@@ -76,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.importer.BookImportManager
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
+import com.novelai.assistant.ui.components.BookshelfSortButton
 import com.novelai.assistant.ui.components.EmptyState
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
@@ -107,6 +108,7 @@ fun BookshelfScreen(
     val categories by viewModel.categories.collectAsStateWithLifecycle()
     val currentCategory by viewModel.currentCategory.collectAsStateWithLifecycle()
     val viewMode by viewModel.viewMode.collectAsStateWithLifecycle()
+    val sortState by viewModel.sortState.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val message by viewModel.importMessage.collectAsStateWithLifecycle()
 
@@ -231,6 +233,12 @@ fun BookshelfScreen(
                                         if (viewMode == ShelfViewMode.GRID) ShelfViewMode.LIST else ShelfViewMode.GRID
                                     )
                                 }
+                            )
+                            BookshelfSortButton(
+                                sort = sortState.sort,
+                                direction = sortState.direction,
+                                onSort = viewModel::setSort,
+                                onToggleDirection = viewModel::toggleSortDirection
                             )
                         }
                     }
@@ -576,7 +584,7 @@ private fun ShelfRow(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val interactionSource = remember { MutableInteractionSource() }
 
     GlassSectionCard(

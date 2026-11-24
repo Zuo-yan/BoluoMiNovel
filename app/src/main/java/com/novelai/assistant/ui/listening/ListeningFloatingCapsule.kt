@@ -79,6 +79,7 @@ import com.novelai.assistant.data.generation.BackgroundGenerationState
 import com.novelai.assistant.data.generation.GenerationTaskStatus
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.AdaptiveNavigationType
+import com.novelai.assistant.ui.components.GlassBackdropPolicy
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassSceneType
 import com.novelai.assistant.ui.components.GlassWidgetSize
@@ -143,7 +144,7 @@ fun ListeningFloatingCapsule(
 
     val primaryInk = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryInk = if (isDark) Color(0xFFBEBECA) else Color(0xFF5B5B66)
-    val accentInk = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentInk = MaterialTheme.colorScheme.primary
 
     val railStartClearanceDp = if (railVisible) navigationRailContentStartPadding() else 0.dp
     val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -220,23 +221,24 @@ fun ListeningFloatingCapsule(
             val rimBrush = if (isDark) {
                 Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = if (isDragging) 0.42f else 0.24f),
-                        Color(0xFF9AC8FF).copy(alpha = 0.12f),
-                        Color.White.copy(alpha = 0.14f)
+                        Color.White.copy(alpha = if (isDragging) 0.44f else 0.26f),
+                        accentInk.copy(alpha = if (isDragging) 0.24f else 0.14f),
+                        Color.White.copy(alpha = 0.15f)
                     )
                 )
             } else {
                 Brush.verticalGradient(
                     listOf(
                         Color.White.copy(alpha = 0.95f),
-                        Color(0xFFAAD2FF).copy(alpha = if (isDragging) 0.48f else 0.24f),
-                        Color.White.copy(alpha = 0.60f)
+                        accentInk.copy(alpha = if (isDragging) 0.36f else 0.20f),
+                        Color.White.copy(alpha = 0.62f)
                     )
                 )
             }
             val capsuleShape = RoundedCornerShape(if (isDualMode) 28.dp else 26.dp)
             val capsuleInteractionSource = remember { MutableInteractionSource() }
 
+            // 背景、描边和内容共用胶囊的拖动与缩放变换。
             LiquidGlassBox(
                 modifier = Modifier
                     .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
@@ -245,15 +247,7 @@ fun ListeningFloatingCapsule(
                     .graphicsLayer {
                         scaleX = dragScale
                         scaleY = dragScale
-                        shape = capsuleShape
-                        clip = true
                     }
-                    .clip(capsuleShape)
-                    .border(
-                        width = if (isDragging) 1.1.dp else 0.8.dp,
-                        brush = rimBrush,
-                        shape = capsuleShape
-                    )
                     .pointerInput(minXPx, maxXPx, minYPx, maxYPx, capsuleWidthPx) {
                         detectDragGestures(
                             onDragStart = {
@@ -304,17 +298,32 @@ fun ListeningFloatingCapsule(
                 widgetSize = GlassWidgetSize.SMALL,
                 sceneType = GlassSceneType.IMMERSIVE,
                 interactive = true,
-                shadowElevation = 12.dp,
-                borderWidth = 0.dp,
-                blurRadius = 48.dp,
-                equalizeBackdrop = true,
-                nativeOverlayTint = if (isDark) {
-                    Color(0xFF181A24).copy(alpha = 0.34f)
+                transparencyLevel = 0.96f,
+                showShadow = false,
+                tint = if (isDark) {
+                    Color(0xFF181A24).copy(alpha = 0.24f)
                 } else {
-                    Color(0xFFF6F7FB).copy(alpha = 0.36f)
+                    Color(0xFFF6F7FB).copy(alpha = 0.30f)
                 },
-                isDarkBackdrop = isDark
+                shadowElevation = 0.dp,
+                borderWidth = 0.dp,
+                blurRadius = if (isDragging) 14.dp else 20.dp,
+                isDarkBackdrop = isDark,
+                backdropPolicy = if (isDragging) {
+                    GlassBackdropPolicy.COMPOSE_LIVE_BLUR
+                } else {
+                    GlassBackdropPolicy.AUTO
+                }
             ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .border(
+                            width = if (isDragging) 1.1.dp else 0.8.dp,
+                            brush = rimBrush,
+                            shape = capsuleShape
+                        )
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -414,10 +423,13 @@ fun ListeningFloatingCapsule(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (activeGen.status == GenerationTaskStatus.FAILED && !activeGen.error.isNullOrBlank()) {
-                                    activeGen.error
-                                } else {
-                                    "《${activeGen.bookTitle}》· 点此回看"
+                                text = when {
+                                    activeGen.status == GenerationTaskStatus.FAILED && activeGen.hasDraft ->
+                                        "生成中断 · 点此断点续写"
+                                    activeGen.status == GenerationTaskStatus.FAILED && !activeGen.error.isNullOrBlank() ->
+                                        activeGen.error
+                                    else ->
+                                        "《${activeGen.bookTitle}》· 点此回看"
                                 },
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error else secondaryInk,
@@ -557,7 +569,11 @@ fun ListeningFloatingCapsule(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "《${activeGen.bookTitle}》 · ${activeGen.modelLabel}",
+                            if (activeGen.status == GenerationTaskStatus.FAILED && activeGen.hasDraft) {
+                                "生成中断 · 点此断点续写"
+                            } else {
+                                "《${activeGen.bookTitle}》 · ${activeGen.modelLabel}"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

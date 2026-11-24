@@ -10,6 +10,7 @@ import com.novelai.assistant.data.db.ChapterOriginType
 import com.novelai.assistant.data.db.OutlineDiscussionEntity
 import com.novelai.assistant.data.generation.BackgroundGenerationState
 import com.novelai.assistant.data.generation.GenerationTaskManager
+import com.novelai.assistant.data.generation.GenerationTaskStatus
 import com.novelai.assistant.data.network.AiClientFactory
 import com.novelai.assistant.data.network.ChatMessage
 import com.novelai.assistant.data.network.StreamEvent
@@ -46,6 +47,22 @@ enum class AnchorChapterMode {
     LATEST,
     CURRENT,
     CUSTOM
+}
+
+enum class ContinuationWorkbenchMode(val label: String) {
+    QUICK("快速续写"),
+    OUTLINE("大纲精写")
+}
+
+internal fun resolveInitialWorkbenchMode(
+    hasSavedOutline: Boolean,
+    outlineUseEnabled: Boolean,
+    activeTaskUseOutline: Boolean?
+): ContinuationWorkbenchMode = when {
+    activeTaskUseOutline == true -> ContinuationWorkbenchMode.OUTLINE
+    activeTaskUseOutline == false -> ContinuationWorkbenchMode.QUICK
+    hasSavedOutline && outlineUseEnabled -> ContinuationWorkbenchMode.OUTLINE
+    else -> ContinuationWorkbenchMode.QUICK
 }
 
 data class PendingOutlineContinuationProposal(
@@ -227,6 +244,36 @@ class ContinuationViewModel @Inject constructor(
 
     val instruction = MutableStateFlow("")
 
+    private var quickInstructionCache = ""
+    private var outlineInstructionCache = ""
+
+    private val _workbenchMode = MutableStateFlow(ContinuationWorkbenchMode.QUICK)
+    val workbenchMode: StateFlow<ContinuationWorkbenchMode> = _workbenchMode.asStateFlow()
+
+    fun switchWorkbenchMode(mode: ContinuationWorkbenchMode) {
+        val prev = _workbenchMode.value
+        if (prev == mode) return
+        if (prev == ContinuationWorkbenchMode.QUICK) {
+            quickInstructionCache = instruction.value
+        } else {
+            outlineInstructionCache = instruction.value
+        }
+        _workbenchMode.value = mode
+        if (mode == ContinuationWorkbenchMode.QUICK) {
+            _pendingOutlineProposal.value = null
+            instruction.value = quickInstructionCache
+        } else {
+            instruction.value = outlineInstructionCache.ifBlank {
+                activeOutlineBeat.value?.toContinuationInstruction().orEmpty()
+            }
+            if (outline.value?.useInContinuation == false) {
+                viewModelScope.launch {
+                    outlineRepository.setUseInContinuation(bookId, true)
+                }
+            }
+        }
+    }
+
     /** 小说工坊技法（去AI味/章末钩子/潜台词对话） */
     private val _useWorkshopCraft = MutableStateFlow(true)
     val useWorkshopCraft: StateFlow<Boolean> = _useWorkshopCraft.asStateFlow()
@@ -284,6 +331,30 @@ class ContinuationViewModel @Inject constructor(
     val streaming: StateFlow<Boolean> = matchingTask
         .map { it?.isRunning == true }
         .stateIn(viewModelScope, SharingStarted.Eagerly, matchingTask.value?.isRunning == true)
+
+    val isThinking: StateFlow<Boolean> = matchingTask
+        .map { it?.isRunning == true && it.isThinking }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            matchingTask.value?.let { it.isRunning && it.isThinking } == true
+        )
+
+    val canUndoRevision: StateFlow<Boolean> = matchingTask
+        .map { it != null && !it.isRunning && !it.previousDraftSnapshot.isNullOrBlank() }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            matchingTask.value?.let { !it.isRunning && !it.previousDraftSnapshot.isNullOrBlank() } == true
+        )
+
+    val failedWithDraft: StateFlow<Boolean> = matchingTask
+        .map { it?.status == GenerationTaskStatus.FAILED && it.hasDraft }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            matchingTask.value?.let { it.status == GenerationTaskStatus.FAILED && it.hasDraft } == true
+        )
 
     val streamingText: StateFlow<String> = matchingTask
         .map { it?.text.orEmpty() }
@@ -353,6 +424,8 @@ class ContinuationViewModel @Inject constructor(
             _currentReadingChapter.value = readingCh
 
             val loadedOutline = runCatching { outlineRepository.getOutline(bookId) }.getOrNull()
+            val hasSavedOutline = loadedOutline != null &&
+                (loadedOutline.masterOutline.isNotBlank() || loadedOutline.upcomingPlan.isNotBlank())
             val existingTitles = chapters.mapNotNull { it.title.takeIf(String::isNotBlank) }.toSet()
             val initialBeats = if (loadedOutline != null && loadedOutline.upcomingPlan.isNotBlank()) {
                 OutlineBeatCodec.parseBeats(loadedOutline.upcomingPlan, existingTitles)
@@ -363,9 +436,19 @@ class ContinuationViewModel @Inject constructor(
             val activeTask = generationTaskManager.state.value?.takeIf {
                 it.bookId == bookId && it.hasDisplayableState
             }
+            _workbenchMode.value = resolveInitialWorkbenchMode(
+                hasSavedOutline = hasSavedOutline,
+                outlineUseEnabled = loadedOutline?.useInContinuation != false,
+                activeTaskUseOutline = activeTask?.useOutline
+            )
             if (activeTask != null) {
                 // 从后台悬浮胶囊或通知恢复现场
                 instruction.value = activeTask.instruction
+                if (_workbenchMode.value == ContinuationWorkbenchMode.QUICK) {
+                    quickInstructionCache = activeTask.instruction
+                } else {
+                    outlineInstructionCache = activeTask.instruction
+                }
                 customTitle.value = activeTask.customTitle
                 _useWorkshopCraft.value = activeTask.useWorkshopCraft
                 _styleMode.value = activeTask.styleMode
@@ -453,24 +536,20 @@ class ContinuationViewModel @Inject constructor(
     }
 
     private fun generateInternal(overrideActiveBeat: OutlineBeat?) {
-        val book = _book.value ?: run { _localError.value = "书籍未加载"; return }
-        val parent = _parentChapter.value ?: run { _localError.value = "章节未加载"; return }
-        _localError.value = null
-        val targetBeat = overrideActiveBeat ?: activeOutlineBeat.value?.takeIf {
-            outline.value?.useInContinuation != false
+        launchTask(overrideActiveBeat) { book, parent, useOutlineNow, targetBeat ->
+            generationTaskManager.startGenerate(
+                book = book,
+                parent = parent,
+                instruction = instruction.value,
+                useWorkshopCraft = _useWorkshopCraft.value,
+                styleMode = _styleMode.value,
+                lengthMode = _lengthMode.value,
+                customTitle = customTitle.value,
+                continuousCount = continuousCount.value,
+                activeOutlineBeat = targetBeat,
+                useOutline = useOutlineNow
+            )
         }
-        val err = generationTaskManager.startGenerate(
-            book = book,
-            parent = parent,
-            instruction = instruction.value,
-            useWorkshopCraft = _useWorkshopCraft.value,
-            styleMode = _styleMode.value,
-            lengthMode = _lengthMode.value,
-            customTitle = customTitle.value,
-            continuousCount = continuousCount.value,
-            activeOutlineBeat = targetBeat
-        )
-        if (err != null) _localError.value = err
     }
 
     /** 基于已生成的未完草稿继续往下无缝续写 */
@@ -480,25 +559,66 @@ class ContinuationViewModel @Inject constructor(
             generate()
             return
         }
+        launchTask(overrideActiveBeat = null) { book, parent, useOutlineNow, targetBeat ->
+            generationTaskManager.startContinueGenerating(
+                book = book,
+                parent = parent,
+                currentDraft = currentDraft,
+                instruction = instruction.value,
+                useWorkshopCraft = _useWorkshopCraft.value,
+                styleMode = _styleMode.value,
+                lengthMode = _lengthMode.value,
+                customTitle = customTitle.value,
+                continuousCount = continuousCount.value,
+                activeOutlineBeat = targetBeat,
+                useOutline = useOutlineNow
+            )
+        }
+    }
+
+    /** 基于当前草稿进行 AI 定向润色精修（保留上一版快照，支持一键撤销） */
+    fun reviseDraft(revisionInstruction: String) {
+        val currentDraft = streamingText.value.trim()
+        if (currentDraft.isBlank()) return
+        launchTask(overrideActiveBeat = null) { book, parent, useOutlineNow, targetBeat ->
+            generationTaskManager.startReviseDraft(
+                book = book,
+                parent = parent,
+                currentDraft = currentDraft,
+                revisionInstruction = revisionInstruction.trim(),
+                instruction = instruction.value,
+                useWorkshopCraft = _useWorkshopCraft.value,
+                styleMode = _styleMode.value,
+                lengthMode = _lengthMode.value,
+                customTitle = customTitle.value,
+                continuousCount = continuousCount.value,
+                activeOutlineBeat = targetBeat,
+                useOutline = useOutlineNow
+            )
+        }
+    }
+
+    private inline fun launchTask(
+        overrideActiveBeat: OutlineBeat?,
+        block: (book: BookEntity, parent: ChapterEntity, useOutlineNow: Boolean, targetBeat: OutlineBeat?) -> String?
+    ) {
         val book = _book.value ?: run { _localError.value = "书籍未加载"; return }
         val parent = _parentChapter.value ?: run { _localError.value = "章节未加载"; return }
         _localError.value = null
-        val targetBeat = activeOutlineBeat.value?.takeIf {
+        val useOutlineNow = _workbenchMode.value == ContinuationWorkbenchMode.OUTLINE &&
             outline.value?.useInContinuation != false
-        }
-        val err = generationTaskManager.startContinueGenerating(
-            book = book,
-            parent = parent,
-            currentDraft = currentDraft,
-            instruction = instruction.value,
-            useWorkshopCraft = _useWorkshopCraft.value,
-            styleMode = _styleMode.value,
-            lengthMode = _lengthMode.value,
-            customTitle = customTitle.value,
-            continuousCount = continuousCount.value,
-            activeOutlineBeat = targetBeat
-        )
+        val targetBeat = if (useOutlineNow) overrideActiveBeat ?: activeOutlineBeat.value else null
+        val err = block(book, parent, useOutlineNow, targetBeat)
         if (err != null) _localError.value = err
+    }
+
+    fun undoRevision() {
+        _localError.value = null
+        generationTaskManager.undoLastRevision(bookId)
+    }
+
+    fun regenerate() {
+        generate()
     }
 
     /** 把已生成内容追加到父章节末尾（而不是另存新章） */
@@ -572,11 +692,15 @@ class ContinuationViewModel @Inject constructor(
             _titleSuggestionError.value = null
             _localError.value = null
 
-            val advancedViaOutline = markOutlineBeatAfterSave(
-                chaptersBeforeSave = chaptersBeforeSave,
-                boundBeat = boundBeat,
-                advanceSelectionToNext = true
-            )
+            val advancedViaOutline = if (_workbenchMode.value == ContinuationWorkbenchMode.OUTLINE) {
+                markOutlineBeatAfterSave(
+                    chaptersBeforeSave = chaptersBeforeSave,
+                    boundBeat = boundBeat,
+                    advanceSelectionToNext = true
+                )
+            } else {
+                false
+            }
             if (!advancedViaOutline) {
                 customTitle.value = ""
             }
@@ -597,11 +721,13 @@ class ContinuationViewModel @Inject constructor(
             persistGeneratedChapter(text, defaultTitle)
             _allChapters.value = bookRepository.getChapters(bookId)
             _book.value = bookRepository.getBook(bookId)
-            markOutlineBeatAfterSave(
-                chaptersBeforeSave = chaptersBeforeSave,
-                boundBeat = boundBeat,
-                advanceSelectionToNext = false
-            )
+            if (_workbenchMode.value == ContinuationWorkbenchMode.OUTLINE) {
+                markOutlineBeatAfterSave(
+                    chaptersBeforeSave = chaptersBeforeSave,
+                    boundBeat = boundBeat,
+                    advanceSelectionToNext = false
+                )
+            }
             onSaved()
         }
     }
@@ -818,6 +944,9 @@ class ContinuationViewModel @Inject constructor(
         proposeContinuation: Boolean = true
     ) {
         viewModelScope.launch {
+            if (_workbenchMode.value != ContinuationWorkbenchMode.OUTLINE) {
+                _workbenchMode.value = ContinuationWorkbenchMode.OUTLINE
+            }
             val oldPlan = (outline.value ?: outlineRepository.getOutline(bookId))?.upcomingPlan.orEmpty()
             outlineRepository.saveOutline(
                 bookId = bookId,
@@ -841,6 +970,9 @@ class ContinuationViewModel @Inject constructor(
         appendBeats: Boolean = false
     ) {
         viewModelScope.launch {
+            if (_workbenchMode.value != ContinuationWorkbenchMode.OUTLINE) {
+                _workbenchMode.value = ContinuationWorkbenchMode.OUTLINE
+            }
             val current = outlineRepository.getOutline(bookId)
             val oldPlan = current?.upcomingPlan.orEmpty()
             val resolvedMaster = master?.takeIf { it.isNotBlank() } ?: current?.masterOutline.orEmpty()

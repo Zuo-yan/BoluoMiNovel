@@ -7,11 +7,15 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.room.withTransaction
+import com.novelai.assistant.data.cloud.cloudFileId
+import com.novelai.assistant.data.cloud.cloudOriginalChapterId
 import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.db.ChapterEntity
 import com.novelai.assistant.data.db.ChapterDao
 import com.novelai.assistant.data.db.BookDao
+import com.novelai.assistant.data.db.NovelDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.UUID
@@ -30,7 +34,8 @@ class BookImportManager @Inject constructor(
     private val markdownImporter: MarkdownImporter,
     private val epubImporter: EpubImporter,
     private val bookDao: BookDao,
-    private val chapterDao: ChapterDao
+    private val chapterDao: ChapterDao,
+    private val database: NovelDatabase
 ) {
     sealed class ImportResult {
         data class Success(val bookId: String, val title: String, val chapterCount: Int) : ImportResult()
@@ -53,7 +58,12 @@ class BookImportManager @Inject constructor(
 
             if (parsed.chapters.isEmpty()) return ImportResult.Failure("解析失败：未找到有效章节内容")
 
-            val bookId = UUID.randomUUID().toString()
+            val matched = cloudFileId(parsed.chapters.asSequence().map { it.content })
+                ?.let { bookDao.getById(it) }
+            val bookId = matched?.id ?: UUID.randomUUID().toString()
+            if (matched != null && matched.sourcePath.isNotBlank()) {
+                return ImportResult.Success(bookId, matched.title, parsed.chapters.size)
+            }
             var coverPath: String? = null
             parsed.coverBytes?.let { bytes ->
                 runCatching {
@@ -64,19 +74,24 @@ class BookImportManager @Inject constructor(
                 }
             }
 
-            val book = BookEntity(
+            val book = (matched?.copy(
+                sourcePath = parsed.sourcePath.ifBlank { fileName },
+                coverUri = coverPath ?: matched.coverUri,
+                totalChapters = maxOf(matched.totalChapters, parsed.chapters.size),
+                inBookshelf = true
+            ) ?: BookEntity(
                 id = bookId,
                 title = parsed.title.ifBlank { fileName },
                 author = parsed.author,
                 coverUri = coverPath,
-                sourcePath = parsed.sourcePath,
+                sourcePath = parsed.sourcePath.ifBlank { fileName },
                 sourceType = parsed.sourceType,
                 totalChapters = parsed.chapters.size,
                 createdAt = System.currentTimeMillis()
-            )
+            ))
             val entities = parsed.chapters.mapIndexed { i, c ->
                 ChapterEntity(
-                    id = UUID.randomUUID().toString(),
+                    id = if (matched != null) cloudOriginalChapterId(bookId, i) else UUID.randomUUID().toString(),
                     bookId = bookId,
                     chapterIndex = i,
                     title = c.title,
@@ -84,8 +99,10 @@ class BookImportManager @Inject constructor(
                     originType = com.novelai.assistant.data.db.ChapterOriginType.ORIGINAL
                 )
             }
-            bookDao.insert(book)
-            chapterDao.insertAll(entities)
+            database.withTransaction {
+                bookDao.insert(book)
+                chapterDao.insertAll(entities)
+            }
             ImportResult.Success(bookId, book.title, entities.size)
         } catch (t: Throwable) {
             ImportResult.Failure("导入失败：${t.message ?: t.javaClass.simpleName}")
@@ -204,6 +221,7 @@ class BookImportManager @Inject constructor(
             BookSourceType.LOCAL_EPUB -> "EPUB"
             BookSourceType.FANQIE -> "番茄"
             BookSourceType.BOLUOBAO -> "菠萝包"
+            BookSourceType.AI_ORIGINAL -> "原创"
         }
     }
 }

@@ -30,6 +30,18 @@ enum class ReaderBgTheme(val label: String) {
 
 enum class AppThemeMode { FOLLOW_SYSTEM, LIGHT, DARK }
 
+/** 全局主题强调色（深浅色模式下自动匹配高对比度与柔和容器色） */
+enum class AppAccentColor(val label: String, val swatchHex: Long) {
+    INDIGO("极光靛蓝", 0xFF5E5CE6),
+    OCEAN("晴空海蓝", 0xFF0A84FF),
+    EMERALD("松柏青翠", 0xFF1F9D6E),
+    TEAL("青瓷湖蓝", 0xFF0E969C),
+    AMBER("暖阳琥珀", 0xFFD97706),
+    ROSE("樱落绯红", 0xFFE14B75),
+    CRIMSON("朱砂丹红", 0xFFD04545),
+    SLATE("石墨极简", 0xFF475569)
+}
+
 data class ReadingAnchor(val paragraph: Int = 0, val character: Int = 0, val scroll: Int = 0)
 
 data class ReadingSettings(
@@ -40,7 +52,8 @@ data class ReadingSettings(
     val pageMode: PageMode = PageMode.PAGED,
     val bgTheme: ReaderBgTheme = ReaderBgTheme.WHITE,
     val serifFont: Boolean = false,
-    val appThemeMode: AppThemeMode = AppThemeMode.FOLLOW_SYSTEM
+    val appThemeMode: AppThemeMode = AppThemeMode.FOLLOW_SYSTEM,
+    val appAccentColor: AppAccentColor = AppAccentColor.INDIGO
 )
 
 @Singleton
@@ -74,6 +87,24 @@ class ReadingPreferencesRepository @Inject constructor(
             .putInt("$bookId:lastChapter", chapterIndex)
             .apply()
     }
+
+    internal fun restoreSyncedAnchor(
+        bookId: String,
+        chapterId: String,
+        chapterIndex: Int,
+        paragraph: Int,
+        character: Int
+    ) {
+        val current = getChapterAnchor(chapterId)
+        if (getLastChapterIndex(bookId) == chapterIndex &&
+            current.paragraph == paragraph && current.character == character) return
+        check(positions.edit()
+            .putInt("$chapterId:paragraph", paragraph)
+            .putInt("$chapterId:character", character)
+            .putInt("$chapterId:scroll", 0)
+            .putInt("$bookId:lastChapter", chapterIndex)
+            .commit())
+    }
     private object Keys {
         val fontSize = intPreferencesKey("reader_font_size")
         val lineSpacing = floatPreferencesKey("reader_line_spacing")
@@ -83,12 +114,22 @@ class ReadingPreferencesRepository @Inject constructor(
         val bgTheme = stringPreferencesKey("reader_bg_theme")
         val serif = booleanPreferencesKey("reader_serif")
         val appTheme = stringPreferencesKey("app_theme_mode")
+        val appAccent = stringPreferencesKey("app_accent_color")
         val onboardingDone = booleanPreferencesKey("onboarding_done")
+        val tocDescending = booleanPreferencesKey("reader_toc_descending")
     }
 
     val onboardingDoneFlow: Flow<Boolean> = dataStore.data.map { it[Keys.onboardingDone] ?: false }
 
     suspend fun setOnboardingDone() = dataStore.edit { it[Keys.onboardingDone] = true }
+
+    val tocDirection: Flow<SortDirection> = dataStore.data.map {
+        if (it[Keys.tocDescending] == true) SortDirection.DESC else SortDirection.ASC
+    }
+
+    suspend fun toggleTocDirection() = dataStore.edit {
+        it[Keys.tocDescending] = it[Keys.tocDescending] != true
+    }
 
     private val ttsSpeed = floatPreferencesKey("tts_speed")
 
@@ -151,7 +192,9 @@ class ReadingPreferencesRepository @Inject constructor(
             },
             serifFont = p[Keys.serif] ?: false,
             appThemeMode = p[Keys.appTheme]?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }
-                ?: AppThemeMode.FOLLOW_SYSTEM
+                ?: AppThemeMode.FOLLOW_SYSTEM,
+            appAccentColor = p[Keys.appAccent]?.let { runCatching { AppAccentColor.valueOf(it) }.getOrNull() }
+                ?: AppAccentColor.INDIGO
         )
     }
 
@@ -165,6 +208,7 @@ class ReadingPreferencesRepository @Inject constructor(
     suspend fun setBgTheme(theme: ReaderBgTheme) = dataStore.edit { it[Keys.bgTheme] = theme.name }
     suspend fun setSerif(serif: Boolean) = dataStore.edit { it[Keys.serif] = serif }
     suspend fun setAppThemeMode(mode: AppThemeMode) = dataStore.edit { it[Keys.appTheme] = mode.name }
+    suspend fun setAppAccentColor(accent: AppAccentColor) = dataStore.edit { it[Keys.appAccent] = accent.name }
 
     companion object {
         fun createDataStore(context: Context): DataStore<Preferences> =

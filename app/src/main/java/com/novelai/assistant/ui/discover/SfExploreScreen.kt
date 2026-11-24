@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.LargeTitleHeader
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
@@ -109,150 +110,152 @@ fun SfExploreScreen(
                 val horizontalPad = adaptive.horizontalPadding + extraSide
                 val columns = adaptive.listGridColumns
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = horizontalPad,
-                        end = horizontalPad,
-                        top = 8.dp,
-                        bottom = navBottom + 24.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(state.books, key = { "book:${it.id}" }) { book ->
-                        SfSearchResultCard(
-                            item = book,
-                            onClick = { onOpenBookDetail("sf:${book.id}") }
-                        )
-                    }
+                GlassScrollContainerScope {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = horizontalPad,
+                            end = horizontalPad,
+                            top = 8.dp,
+                            bottom = navBottom + 24.dp
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(state.books, key = { "book:${it.id}" }) { book ->
+                            SfSearchResultCard(
+                                item = book,
+                                onClick = { onOpenBookDetail("sf:${book.id}") }
+                            )
+                        }
 
-                    items(
-                        items = state.lists,
-                        key = { "list:${it.id}" },
-                        span = { GridItemSpan(maxLineSpan) }
-                    ) { list ->
-                        var expanded by rememberSaveable(list.id) { mutableStateOf(false) }
-                        GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    text = list.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryText
-                                )
-                                Text(
-                                    text = listOfNotNull(
-                                        list.author.takeIf { it.isNotBlank() },
-                                        "共 ${list.totalBooks} 部作品"
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText
-                                )
-                                if (list.summary.isNotBlank()) {
+                        items(
+                            items = state.lists,
+                            key = { "list:${it.id}" },
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) { list ->
+                            var expanded by rememberSaveable(list.id) { mutableStateOf(false) }
+                            GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(
-                                        text = list.summary,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = list.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = primaryText
+                                    )
+                                    Text(
+                                        text = listOfNotNull(
+                                            list.author.takeIf { it.isNotBlank() },
+                                            "共 ${list.totalBooks} 部作品"
+                                        ).joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = secondaryText
                                     )
-                                }
-                                GlassCapsuleButton(
-                                    text = if (expanded) "收起预览" else "预览 ${list.books.size} 部作品",
-                                    onClick = { expanded = !expanded },
-                                    filled = false,
-                                    enabled = list.books.isNotEmpty()
-                                )
-                                if (expanded) {
-                                    val chunked = list.books.chunked(columns)
-                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        chunked.forEach { rowItems ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                            ) {
-                                                rowItems.forEach { book ->
-                                                    SfSearchResultCard(
-                                                        item = book,
-                                                        onClick = { onOpenBookDetail("sf:${book.id}") },
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                }
-                                                repeat(columns - rowItems.size) {
-                                                    Box(Modifier.weight(1f))
+                                    if (list.summary.isNotBlank()) {
+                                        Text(
+                                            text = list.summary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = secondaryText
+                                        )
+                                    }
+                                    GlassCapsuleButton(
+                                        text = if (expanded) "收起预览" else "预览 ${list.books.size} 部作品",
+                                        onClick = { expanded = !expanded },
+                                        filled = false,
+                                        enabled = list.books.isNotEmpty()
+                                    )
+                                    if (expanded) {
+                                        val chunked = list.books.chunked(columns)
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            chunked.forEach { rowItems ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    rowItems.forEach { book ->
+                                                        SfSearchResultCard(
+                                                            item = book,
+                                                            onClick = { onOpenBookDetail("sf:${book.id}") },
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                    repeat(columns - rowItems.size) {
+                                                        Box(Modifier.weight(1f))
+                                                    }
                                                 }
                                             }
                                         }
+                                        if (list.totalBooks > list.books.size) {
+                                            Text(
+                                                text = "接口仅提供这 ${list.books.size} 部预览作品，未展示完整书单。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = secondaryText
+                                            )
+                                        }
                                     }
-                                    if (list.totalBooks > list.books.size) {
+                                }
+                            }
+                        }
+
+                        if (state.loading) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                        }
+
+                        state.error?.let { error ->
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(
-                                            text = "接口仅提供这 ${list.books.size} 部预览作品，未展示完整书单。",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = secondaryText
+                                            text = error,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        GlassCapsuleButton(
+                                            text = "重试",
+                                            onClick = { viewModel.load(refresh = state.page == 0) },
+                                            filled = false
                                         )
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (state.loading) {
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
-                        }
-                    }
-
-                    state.error?.let { error ->
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (!state.loading && state.error == null) {
+                            if (state.books.isEmpty() && state.lists.isEmpty()) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    GlassSectionCard(contentPadding = PaddingValues(20.dp)) {
+                                        Text(
+                                            text = if (related) "这部作品暂无相关书单。" else "平台暂未提供新书推荐。",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = secondaryText
+                                        )
+                                    }
+                                }
+                            } else if (state.hasMore) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        GlassCapsuleButton(
+                                            text = "加载更多",
+                                            onClick = { viewModel.load() },
+                                            filled = false
+                                        )
+                                    }
+                                }
+                            } else {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
                                     Text(
-                                        text = error,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                    GlassCapsuleButton(
-                                        text = "重试",
-                                        onClick = { viewModel.load(refresh = state.page == 0) },
-                                        filled = false
+                                        text = "已展示平台返回的全部结果",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryText,
+                                        modifier = Modifier.padding(vertical = 8.dp)
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    if (!state.loading && state.error == null) {
-                        if (state.books.isEmpty() && state.lists.isEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                GlassSectionCard(contentPadding = PaddingValues(20.dp)) {
-                                    Text(
-                                        text = if (related) "这部作品暂无相关书单。" else "平台暂未提供新书推荐。",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = secondaryText
-                                    )
-                                }
-                            }
-                        } else if (state.hasMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    GlassCapsuleButton(
-                                        text = "加载更多",
-                                        onClick = { viewModel.load() },
-                                        filled = false
-                                    )
-                                }
-                            }
-                        } else {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Text(
-                                    text = "已展示平台返回的全部结果",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText,
-                                    modifier = Modifier.padding(vertical = 8.dp)
-                                )
                             }
                         }
                     }

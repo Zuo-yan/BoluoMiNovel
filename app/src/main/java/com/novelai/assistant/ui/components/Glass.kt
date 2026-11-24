@@ -55,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +109,7 @@ import com.hihonor.uikit.transparency.configuration.MachineType
 import com.hihonor.uikit.transparency.configuration.TransparencyFeatureConfig
 import com.hihonor.uikit.transparency.data.TransparencySnapshot
 import com.hihonor.uikit.transparency.effect.SceneType
+import com.hihonor.uikit.transparency.effect.ViewEffectType
 import com.hihonor.uikit.transparency.style.observers.ViewStyleLifecycleListener
 import com.novelai.assistant.ui.theme.NovelColors
 import dev.chrisbanes.haze.HazeState
@@ -122,6 +124,13 @@ enum class GlassWidgetSize { SMALL, BIG }
 enum class GlassSceneType { GENERAL, IMMERSIVE }
 enum class GlassGradientDirection { TOP_TO_BOTTOM, BOTTOM_TO_TOP }
 
+/** 玻璃背景的渲染方式。滚动内容使用静态材质，独立拖动的悬浮层可以采样背后的内容。 */
+enum class GlassBackdropPolicy {
+    AUTO,
+    COMPOSE_LIVE_BLUR,
+    COMPOSE_STATIC
+}
+
 /**
  * 根级实时模糊状态 CompositionLocal：
  * 由 NovelApp（或 ReaderScreen 独立子作用域）提供，供所有浮层/侧栏/胶囊自动采样。
@@ -130,6 +139,56 @@ val LocalGlassHazeState = staticCompositionLocalOf<HazeState?> { null }
 
 /** 标记当前子树已位于悬浮玻璃弹窗/表单内，避免内部次级胶囊按钮再次嵌套 HnVisualEffectLayout 产生白色方块伪影 */
 val LocalInsideGlassOverlay = staticCompositionLocalOf { false }
+
+private val LocalGlassBackdropPolicy = staticCompositionLocalOf { GlassBackdropPolicy.AUTO }
+
+/** 让滚动内容内的玻璃组件使用同一套 Compose 位移与裁剪。 */
+@Composable
+fun GlassScrollContainerScope(content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalGlassBackdropPolicy provides GlassBackdropPolicy.COMPOSE_STATIC,
+        content = content
+    )
+}
+
+internal fun shouldUseNativeHonorGlass(
+    isHonorSupported: Boolean,
+    honorRenderFailed: Boolean,
+    backdropPolicy: GlassBackdropPolicy,
+    preferStatic: Boolean = false
+): Boolean = isHonorSupported && !honorRenderFailed && !preferStatic && backdropPolicy == GlassBackdropPolicy.AUTO
+
+internal fun resolveComposeHazeState(
+    state: HazeState?,
+    backdropPolicy: GlassBackdropPolicy,
+    preferStatic: Boolean = false
+): HazeState? = when (backdropPolicy) {
+    GlassBackdropPolicy.COMPOSE_STATIC -> null
+    GlassBackdropPolicy.COMPOSE_LIVE_BLUR -> state
+    GlassBackdropPolicy.AUTO -> if (preferStatic) null else state
+}
+
+/**
+ * 仅在不透明/近不透明的静态表面上使用 Android 硬件 Modifier.shadow。
+ * 半透明通透玻璃（实时模糊 Haze 或低透明度 tint）若叠加 Modifier.shadow，
+ * HWUI 投影底板会穿透玻璃形成矩形灰/白块伪影，因此自动跳过。
+ */
+internal fun shouldApplyComposeDropShadow(
+    showShadow: Boolean,
+    shadowElevation: Dp,
+    useBlurState: HazeState?,
+    tint: Color?
+): Boolean = showShadow &&
+    shadowElevation > 0.dp &&
+    useBlurState == null &&
+    (tint == null || tint.alpha >= 0.85f)
+
+// Compose owns press scaling. The native backdrop can still animate its surface glow.
+private val nativeGeometryEffects = arrayOf(
+    ViewEffectType.SCALING,
+    ViewEffectType.DEFORMATION,
+    ViewEffectType.MICRO_MOVEMENT
+)
 
 private data class HonorGlassSpec(
     val radiusPx: Int,
@@ -277,6 +336,7 @@ fun LiquidGlassBox(
     equalizeBackdrop: Boolean? = null,
     nativeOverlayTint: Color? = null,
     isDarkBackdrop: Boolean? = null,
+    backdropPolicy: GlassBackdropPolicy = LocalGlassBackdropPolicy.current,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isHonorSupported = rememberHonorTransparencySupported()
@@ -284,11 +344,13 @@ fun LiquidGlassBox(
     val resolvedEqualizeBackdrop = equalizeBackdrop ?: (transparencyLevel !in 0f..1f)
     val resolvedShape = shape ?: RoundedCornerShape(cornerRadius)
     var honorRenderFailed by remember { mutableStateOf(false) }
-    // 滚动列表 / 静态内容卡片（skipRenderLayer = true 且非 IMMERSIVE 浮层）不使用原生 HnVisualEffectLayout：
-    // AndroidView 在 LazyColumn / LazyVerticalGrid 中会脱离滚动裁剪区并遮挡顶部搜索栏与筛选胶囊，改用纯 Compose 光学玻璃。
-    val useNativeHonorEffect = isHonorSupported &&
-        !honorRenderFailed &&
-        (!skipRenderLayer || sceneType == GlassSceneType.IMMERSIVE)
+    val preferStatic = skipRenderLayer && sceneType != GlassSceneType.IMMERSIVE
+    val useNativeHonorEffect = shouldUseNativeHonorGlass(
+        isHonorSupported = isHonorSupported,
+        honorRenderFailed = honorRenderFailed,
+        backdropPolicy = backdropPolicy,
+        preferStatic = preferStatic
+    )
 
     if (useNativeHonorEffect) {
         HonorGlassDiagnostics.activeMode =
@@ -425,8 +487,19 @@ fun LiquidGlassBox(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "Compose Haze + AGSL 液态玻璃"
                 else "Compose Haze 光学玻璃"
         }
-        val useBlurState = if (skipRenderLayer && sceneType != GlassSceneType.IMMERSIVE) null else state
-        val shadowModifier = if (showShadow && shadowElevation > 0.dp) {
+        val useBlurState = resolveComposeHazeState(
+            state = state,
+            backdropPolicy = backdropPolicy,
+            preferStatic = preferStatic
+        )
+        val shadowModifier = if (
+            shouldApplyComposeDropShadow(
+                showShadow = showShadow,
+                shadowElevation = shadowElevation,
+                useBlurState = useBlurState,
+                tint = tint
+            )
+        ) {
             Modifier.shadow(
                 elevation = shadowElevation,
                 shape = resolvedShape,
@@ -480,6 +553,7 @@ private fun applyHonorGlassSpecSafe(view: HnVisualEffectLayout, spec: HonorGlass
         }
 
         view.setVisualEffect(null)
+        resetHonorViewTransform(view)
         view.setRadius(spec.radiusPx)
         view.setCornerRadiusWithClipChildren(spec.radiusPx.toFloat(), true)
         view.outlineProvider = object : ViewOutlineProvider() {
@@ -493,16 +567,17 @@ private fun applyHonorGlassSpecSafe(view: HnVisualEffectLayout, spec: HonorGlass
         view.setVisualEffect(effect)
         // HnVisualEffect.registerStyleLifecycleListener 仅在 mViewStyle 非空时生效；
         // 必须放在 view.setVisualEffect(effect) 之后（mViewStyle 初始化完毕、APPLY_BEFORE_DRAW 尚未触发前）
-        if (spec.equalizeBackdrop || !spec.showShadow) {
-            effect.registerStyleLifecycleListener(object : ViewStyleLifecycleListener {
-                override fun onCreatedParams(snapshot: TransparencySnapshot) {
+        effect.registerStyleLifecycleListener(object : ViewStyleLifecycleListener {
+            override fun onCreatedParams(snapshot: TransparencySnapshot) {
+                snapshot.style?.removeEffects(*nativeGeometryEffects)
+                if (spec.equalizeBackdrop || !spec.showShadow) {
                     tuneHonorLiquidGlassSnapshot(snapshot, spec)
                 }
-            })
-        }
+            }
+        })
 
         // 始终禁止 HnVisualEffectLayout 拦截/消费点击事件，防止 AndroidViewHolder 吞掉外层 Compose .clickable
-        // （如添加提供商弹窗中的关闭按钮 X）；交互流光与形变由 touchForwardModifier 调用 effect.onTouchEvent(true, copy) 驱动。
+        // （如添加提供商弹窗中的关闭按钮 X）；触控流光由 touchForwardModifier 调用 effect.onTouchEvent(true, copy) 驱动。
         view.isClickable = false
         view.isFocusable = false
         view.setOnTouchListener { _, _ -> false }
@@ -513,6 +588,13 @@ private fun applyHonorGlassSpecSafe(view: HnVisualEffectLayout, spec: HonorGlass
         runCatching { view.setVisualEffect(null) }
         false
     }
+}
+
+private fun resetHonorViewTransform(view: View) {
+    if (view.translationX != 0f) view.translationX = 0f
+    if (view.translationY != 0f) view.translationY = 0f
+    if (view.scaleX != 1f) view.scaleX = 1f
+    if (view.scaleY != 1f) view.scaleY = 1f
 }
 
 /**
@@ -587,13 +669,14 @@ fun GlassGradientBar(
     direction: GlassGradientDirection = GlassGradientDirection.TOP_TO_BOTTOM,
     state: HazeState? = LocalGlassHazeState.current,
     contentAlignment: Alignment = Alignment.Center,
+    backdropPolicy: GlassBackdropPolicy = LocalGlassBackdropPolicy.current,
     content: @Composable BoxScope.() -> Unit
 ) {
     val isHonorSupported = rememberHonorTransparencySupported()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     var honorFailed by remember { mutableStateOf(false) }
 
-    if (isHonorSupported && !honorFailed) {
+    if (shouldUseNativeHonorGlass(isHonorSupported, honorFailed, backdropPolicy)) {
         val hnDir = if (direction == GlassGradientDirection.TOP_TO_BOTTOM) {
             HnBlurGradientBlurDirection.TOP_TO_BOTTOM
         } else {
@@ -647,9 +730,10 @@ fun GlassGradientBar(
         } else {
             listOf(Color.Transparent, baseColor.copy(alpha = 0.45f), baseColor.copy(alpha = 0.88f))
         }
-        val hazeMod = if (state != null) {
+        val resolvedHaze = resolveComposeHazeState(state, backdropPolicy)
+        val hazeMod = if (resolvedHaze != null) {
             Modifier.hazeEffect(
-                state = state,
+                state = resolvedHaze,
                 style = HazeStyle(
                     backgroundColor = baseColor,
                     tint = HazeTint(baseColor.copy(alpha = 0.36f)),
@@ -761,19 +845,24 @@ fun Modifier.liquidGlass(
         .drawWithCache {
             val width = size.width
             val height = size.height
+            val sheenScale = if (state == null && tint != null && tint.alpha < 0.85f) {
+                (tint.alpha / 0.85f).coerceIn(0.15f, 1f)
+            } else {
+                1f
+            }
 
             val specularBrush = Brush.linearGradient(
                 colors = if (isDark) {
                     listOf(
-                        Color.White.copy(alpha = 0.07f),
+                        Color.White.copy(alpha = 0.07f * sheenScale),
                         Color.Transparent,
-                        Color(0xFF9AC8FF).copy(alpha = 0.03f)
+                        Color(0xFF9AC8FF).copy(alpha = 0.03f * sheenScale)
                     )
                 } else {
                     listOf(
-                        Color.White.copy(alpha = 0.38f),
-                        Color.White.copy(alpha = 0.05f),
-                        Color(0xFFD8EEFF).copy(alpha = 0.14f)
+                        Color.White.copy(alpha = 0.38f * sheenScale),
+                        Color.White.copy(alpha = 0.05f * sheenScale),
+                        Color(0xFFD8EEFF).copy(alpha = 0.14f * sheenScale)
                     )
                 },
                 start = Offset(0f, 0f),
@@ -811,26 +900,32 @@ fun Modifier.liquidGlass(
                 )
             }
         }
-        .border(
-            width = borderWidth,
-            brush = if (isDark) {
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.18f),
-                        Color.White.copy(alpha = 0.05f),
-                        Color.White.copy(alpha = 0.10f)
-                    )
+        .then(
+            if (borderWidth > 0.dp) {
+                Modifier.border(
+                    width = borderWidth,
+                    brush = if (isDark) {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.05f),
+                                Color.White.copy(alpha = 0.10f)
+                            )
+                        )
+                    } else {
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.82f),
+                                Color.White.copy(alpha = 0.22f),
+                                Color.Black.copy(alpha = 0.07f)
+                            )
+                        )
+                    },
+                    shape = shape
                 )
             } else {
-                Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.82f),
-                        Color.White.copy(alpha = 0.22f),
-                        Color.Black.copy(alpha = 0.07f)
-                    )
-                )
-            },
-            shape = shape
+                Modifier
+            }
         )
 }
 
@@ -1502,7 +1597,8 @@ fun GlassCapsuleButton(
     filled: Boolean = true,
     enabled: Boolean = true,
     icon: ImageVector? = null,
-    state: HazeState? = LocalGlassHazeState.current
+    state: HazeState? = LocalGlassHazeState.current,
+    height: Dp = 38.dp
 ) {
     val haptics = LocalHapticFeedback.current
     val shape = RoundedCornerShape(percent = 50)
@@ -1514,7 +1610,7 @@ fun GlassCapsuleButton(
         val fg = MaterialTheme.colorScheme.onPrimary.copy(alpha = if (enabled) 1f else 0.68f)
         Row(
             modifier = modifier
-                .height(38.dp)
+                .height(height)
                 .tactileScale(interactionSource, pressedScale = 0.95f)
                 .clip(shape)
                 .background(bg)
@@ -1552,7 +1648,7 @@ fun GlassCapsuleButton(
         }
         Row(
             modifier = modifier
-                .height(38.dp)
+                .height(height)
                 .tactileScale(interactionSource, pressedScale = 0.95f)
                 .clip(shape)
                 .background(bg, shape)
@@ -1588,7 +1684,7 @@ fun GlassCapsuleButton(
     } else {
         LiquidGlassBox(
             modifier = modifier
-                .height(38.dp)
+                .height(height)
                 .tactileScale(interactionSource, pressedScale = 0.95f)
                 .clickable(
                     interactionSource = interactionSource,
@@ -1599,7 +1695,7 @@ fun GlassCapsuleButton(
                     onClick()
                 },
             state = state,
-            cornerRadius = 19.dp,
+            cornerRadius = height / 2,
             shape = shape,
             widgetSize = GlassWidgetSize.SMALL,
             sceneType = GlassSceneType.IMMERSIVE,
@@ -1664,7 +1760,7 @@ fun GlassFilterPill(
         label = "filterPillBorder"
     )
     val fgColor = if (selected) {
-        if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+        MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -1711,7 +1807,6 @@ private fun GlassNavDestinationItem(
     item: GlassNavItem,
     active: Boolean,
     isDragging: Boolean,
-    isDark: Boolean,
     modifier: Modifier = Modifier,
     labelSpacing: Dp = 0.dp,
     onClick: () -> Unit
@@ -1722,10 +1817,10 @@ private fun GlassNavDestinationItem(
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 450f),
         label = "navItemScale_${item.route}"
     )
-    val contentColor = when {
-        active && isDark -> NovelColors.GlassAccentBlueDark
-        active -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    val contentColor = if (active) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     }
     Column(
         modifier = modifier
@@ -1783,12 +1878,6 @@ fun GlassNavigationRail(
     Box(
         modifier = modifier
             .width(railWidth)
-            .shadow(
-                elevation = 14.dp,
-                shape = railShape,
-                ambientColor = Color.Black.copy(alpha = 0.16f),
-                spotColor = Color.Black.copy(alpha = 0.24f)
-            )
             .liquidGlass(
                 state = state,
                 tint = if (isDark) {
@@ -1824,7 +1913,6 @@ fun GlassNavigationRail(
                             item = item,
                             active = index == activeVisualIndex,
                             isDragging = isDragging,
-                            isDark = isDark,
                             labelSpacing = 3.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1853,7 +1941,6 @@ fun GlassBottomDock(
     modifier: Modifier = Modifier,
     state: HazeState? = LocalGlassHazeState.current
 ) {
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val barHeight = 52.dp
 
     LiquidGlassBox(
@@ -1887,7 +1974,6 @@ fun GlassBottomDock(
                         item = item,
                         active = index == activeVisualIndex,
                         isDragging = isDragging,
-                        isDark = isDark,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),

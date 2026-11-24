@@ -13,6 +13,7 @@ import com.novelai.assistant.data.repository.BookRepository
 import com.novelai.assistant.data.repository.ChatRepository
 import com.novelai.assistant.data.repository.TaskScene
 import com.novelai.assistant.data.repository.UsageRepository
+import com.novelai.assistant.domain.AiSkills
 import com.novelai.assistant.domain.PromptBuilder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
@@ -139,7 +140,11 @@ class AssistantViewModel @Inject constructor(
             "人物心理" -> "请深度剖析这段文字中出场人物的微妙心理反应与潜台词。"
             else -> action
         }
-        send(prompt, customQuote = q)
+        val skillPrompt = when (action) {
+            "AI吐槽", "吐槽", "AI 吐槽", "神评回复" -> AiSkills.COMMENT_SMART_REPLY.systemPrompt
+            else -> ""
+        }
+        send(prompt, customQuote = q, skillPrompt = skillPrompt)
     }
 
     fun stopGenerating() {
@@ -154,7 +159,7 @@ class AssistantViewModel @Inject constructor(
         viewModelScope.launch { chatRepository.clear(bookId) }
     }
 
-    fun send(question: String, customQuote: String? = null) {
+    fun send(question: String, customQuote: String? = null, skillPrompt: String = "") {
         val bookId = selectedBookId.value
         if (bookId.isBlank()) { _error.value = "请先选择一本书"; return }
         val quote = customQuote ?: _pendingQuote.value
@@ -238,6 +243,7 @@ class AssistantViewModel @Inject constructor(
                     question = trimmed.ifBlank { "请解析上面的划线选段" },
                     quotedText = quote,
                     spoilerFree = _spoilerFree.value,
+                    skillPrompt = skillPrompt,
                     retrievedSnippets = retrieved,
                     recentChapters = visibleChapters,
                     chapterSummaries = chapterSummaries,

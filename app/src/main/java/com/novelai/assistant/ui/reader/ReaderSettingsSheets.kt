@@ -105,7 +105,7 @@ internal fun ReaderSettingsSheet(
     onDismiss: () -> Unit
 ) {
     val adaptive = LocalAdaptiveMetrics.current
-    val accent = if (isDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
     val sliderColors = SliderDefaults.colors(
         thumbColor = accent,
         activeTrackColor = accent,
@@ -379,7 +379,7 @@ internal fun TtsTimerSheet(
     val adaptive = LocalAdaptiveMetrics.current
     val labelColor = if (isDark) NovelColors.GlassOnDarkText else MaterialTheme.colorScheme.onSurface
     val secondaryColor = if (isDark) Color(0xFFA8A8B6) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accent = if (isDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
     val unselectedBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.035f)
     val unselectedBorder = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
 

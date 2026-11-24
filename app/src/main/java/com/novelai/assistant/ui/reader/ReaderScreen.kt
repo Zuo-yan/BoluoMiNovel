@@ -11,17 +11,35 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,16 +55,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.db.ChapterEntity
@@ -54,14 +81,21 @@ import com.novelai.assistant.data.prefs.ReadingAnchor
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.prefs.PageMode
 import com.novelai.assistant.data.prefs.ReaderBgTheme
+import com.novelai.assistant.data.prefs.SortDirection
+import com.novelai.assistant.data.sf.SfAccount
 import com.novelai.assistant.data.sf.SfFailureKind
+import com.novelai.assistant.data.sf.SfOfficialAppLauncher
+import com.novelai.assistant.data.sf.SfWealth
 import com.novelai.assistant.ui.components.AdaptiveSupportingPane
+import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
 import com.novelai.assistant.ui.components.LocalGlassHazeState
+import com.novelai.assistant.ui.components.LocalInsideGlassOverlay
 import com.novelai.assistant.ui.components.NovelMotion
 import com.novelai.assistant.ui.components.glassSource
 import com.novelai.assistant.ui.components.rememberGlassState
 import com.novelai.assistant.ui.discover.SfBookToolsDialog
+import com.novelai.assistant.ui.discover.SfLoginDialog
 import com.novelai.assistant.ui.theme.NovelAITheme
 import com.novelai.assistant.ui.theme.NovelColors
 import com.novelai.assistant.ui.theme.ReaderPalettes
@@ -83,12 +117,17 @@ fun ReaderScreen(
     val currentChapter by viewModel.currentChapter.collectAsStateWithLifecycle()
     val chapterError by viewModel.chapterError.collectAsStateWithLifecycle()
     val chapterFailureKind by viewModel.chapterFailureKind.collectAsStateWithLifecycle()
+    val sfAccount by viewModel.sfAccount.collectAsStateWithLifecycle()
+    val sfWealth by viewModel.sfWealth.collectAsStateWithLifecycle()
+    val sfSafety by viewModel.sfSafety.collectAsStateWithLifecycle()
+    val sfLoginPending by viewModel.sfLoginPending.collectAsStateWithLifecycle()
     val exportMessage by viewModel.exportMessage.collectAsStateWithLifecycle()
     var sfToolsOpen by remember { mutableStateOf(false) }
     val chromeVisible by viewModel.chromeVisible.collectAsStateWithLifecycle()
     val tocOpen by viewModel.tocOpen.collectAsStateWithLifecycle()
     val settingsOpen by viewModel.settingsOpen.collectAsStateWithLifecycle()
     val tocFilter by viewModel.tocFilter.collectAsStateWithLifecycle()
+    val tocDirection by viewModel.tocDirection.collectAsStateWithLifecycle()
     val tocDrawerTab by viewModel.tocDrawerTab.collectAsStateWithLifecycle()
     val tocItems by viewModel.tocItems.collectAsStateWithLifecycle()
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
@@ -196,6 +235,35 @@ fun ReaderScreen(
     }
 
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var awaitingOfficialPurchase by remember(currentChapter?.id) { mutableStateOf(false) }
+    var sfLoginOpen by remember(currentChapter?.id) { mutableStateOf(false) }
+    var officialAppUnavailable by remember(currentChapter?.id) { mutableStateOf(false) }
+    var titleCopied by remember(currentChapter?.id) { mutableStateOf(false) }
+
+    if (sfLoginOpen) {
+        SfLoginDialog(onDismiss = { sfLoginOpen = false }, protection = sfSafety) { username, password ->
+            sfLoginOpen = false
+            viewModel.reconnectSf(username, password)
+        }
+    }
+
+    // 跳转到官方菠萝包购章并切回阅读器时，自动触发单次正文与余额刷新
+    DisposableEffect(lifecycleOwner, currentChapter?.id, chapterFailureKind) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                awaitingOfficialPurchase &&
+                chapterFailureKind == SfFailureKind.UNPURCHASED
+            ) {
+                awaitingOfficialPurchase = false
+                viewModel.refreshAfterPurchase()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(exportMessage) {
         exportMessage?.let { msg ->
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -223,15 +291,16 @@ fun ReaderScreen(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri -> viewModel.exportChapter(uri, exportMarkdown) }
 
-    // 目录列表滚动状态：打开抽屉时自动定位到当前阅读章节
+    // 正序打开时定位当前章，倒序打开时从最新章节开始。
     val tocListState = rememberLazyListState()
-    LaunchedEffect(tocOpen, tocFilter) {
+    LaunchedEffect(tocOpen, tocFilter, tocDirection, tocItems) {
         if (tocOpen && tocItems.isNotEmpty()) {
-            val targetIdx = tocItems.indexOfFirst { it.chapter.id == currentChapter?.id }
-            if (targetIdx >= 0) {
-                val scrollPos = (targetIdx - 2).coerceAtLeast(0)
-                tocListState.scrollToItem(scrollPos)
+            val targetIdx = if (tocDirection == SortDirection.DESC) {
+                0
+            } else {
+                tocItems.indexOfFirst { it.chapter.id == currentChapter?.id }
             }
+            tocListState.scrollToItem((targetIdx - 2).coerceAtLeast(0))
         }
     }
 
@@ -261,11 +330,11 @@ fun ReaderScreen(
     val navBarPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var topBarBottomDp by remember(statusBarPad) { mutableStateOf(statusBarPad + 76.dp) }
     val readerHazeState = rememberGlassState()
-    val accent = if (isChromeDark) NovelColors.IndigoLight else NovelColors.Indigo
 
-    NovelAITheme(darkTheme = isEffectiveDark) {
+    NovelAITheme(darkTheme = isEffectiveDark, accentColor = settings.appAccentColor) {
         CompositionLocalProvider(LocalGlassHazeState provides readerHazeState) {
             val adaptive = LocalAdaptiveMetrics.current
+            val accent = MaterialTheme.colorScheme.primary
 
             Box(
                 Modifier
@@ -361,15 +430,69 @@ fun ReaderScreen(
                                         content()
                                     }
                                 } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        if (chapterError == null) {
-                                            CircularProgressIndicator(color = Color(palette.text))
-                                        } else {
+                                    if (chapterError == null) {
+                                        CircularProgressIndicator(color = Color(palette.text))
+                                    } else if (chapterFailureKind == SfFailureKind.UNPURCHASED) {
+                                        ReaderUnpurchasedChapterCard(
+                                            bookId = bookId,
+                                            bookTitle = book?.title.orEmpty(),
+                                            chapterTitle = currentChapter?.title.orEmpty(),
+                                            errorMessage = chapterError.orEmpty(),
+                                            account = sfAccount,
+                                            wealth = sfWealth,
+                                            isDarkReader = isDarkReader,
+                                            textColor = Color(palette.text),
+                                            secondaryColor = secondaryColor,
+                                            accentColor = accent,
+                                            officialAppUnavailable = officialAppUnavailable,
+                                            titleCopied = titleCopied,
+                                            onCopyBookTitle = {
+                                                val titleToCopy = book?.title.orEmpty()
+                                                if (titleToCopy.isNotBlank()) {
+                                                    clipboardManager.setText(AnnotatedString(titleToCopy))
+                                                    titleCopied = true
+                                                    Toast.makeText(context, "已复制书名：$titleToCopy", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            onLaunchOfficialApp = {
+                                                val launched = SfOfficialAppLauncher.launchOfficialApp(context)
+                                                if (launched) {
+                                                    awaitingOfficialPurchase = true
+                                                    officialAppUnavailable = false
+                                                } else {
+                                                    officialAppUnavailable = true
+                                                }
+                                            },
+                                            onOpenOfficialWeb = {
+                                                val opened = SfOfficialAppLauncher.openOfficialNovelWeb(context, bookId)
+                                                if (opened) {
+                                                    awaitingOfficialPurchase = true
+                                                } else {
+                                                    Toast.makeText(context, "无法打开系统浏览器，请手动前往官方购买", Toast.LENGTH_SHORT).show()
+                                                }
+                                            },
+                                            onRefreshChapter = {
+                                                awaitingOfficialPurchase = false
+                                                viewModel.refreshAfterPurchase()
+                                            },
+                                            modifier = Modifier.padding(
+                                                start = 20.dp,
+                                                end = 20.dp,
+                                                top = statusBarPad + 64.dp,
+                                                bottom = navBarPad + 84.dp
+                                            )
+                                        )
+                                    } else {
+                                        Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                             Text(chapterError.orEmpty(), color = Color(palette.text))
-                                            TextButton(onClick = { viewModel.retryChapter() }) { Text("重新加载") }
                                             if (chapterFailureKind == SfFailureKind.AUTH) {
-                                                Text("请返回菠萝包页登录账号", color = Color(palette.text), style = MaterialTheme.typography.bodySmall)
-                                            } else if (chapterFailureKind == SfFailureKind.SIGNATURE) {
+                                                TextButton(onClick = { sfLoginOpen = true }, enabled = !sfLoginPending) {
+                                                    Text(if (sfLoginPending) "正在登录…" else "重新登录菠萝包")
+                                                }
+                                            } else {
+                                                TextButton(onClick = { viewModel.retryChapter() }) { Text("重新加载") }
+                                            }
+                                            if (chapterFailureKind == SfFailureKind.SIGNATURE) {
                                                 Text("这不是账号封禁提示。请检查设备日期与时间，稍后重试。", color = Color(palette.text), style = MaterialTheme.typography.bodySmall)
                                             }
                                         }
@@ -539,6 +662,7 @@ fun ReaderScreen(
                                 totalChapters = chapters.size,
                                 drawerTab = tocDrawerTab,
                                 tocFilter = tocFilter,
+                                tocDirection = tocDirection,
                                 tocItems = tocItems,
                                 bookmarks = bookmarks,
                                 isCurrentBookmarked = isCurrentBookmarked,
@@ -547,6 +671,7 @@ fun ReaderScreen(
                                 onDismiss = { viewModel.closeToc() },
                                 onSelectDrawerTab = { viewModel.setTocDrawerTab(it) },
                                 onSelectFilter = { viewModel.setTocFilter(it) },
+                                onToggleTocDirection = viewModel::toggleTocDirection,
                                 onSelectChapter = { ch ->
                                     val idx = chapters.indexOfFirst { it.id == ch.id }
                                         .takeIf { it >= 0 } ?: ch.chapterIndex
@@ -624,6 +749,7 @@ fun ReaderScreen(
                     ChapterActionSheet(
                         chapter = ch,
                         isEffectiveDark = isEffectiveDark,
+                        appAccentColor = settings.appAccentColor,
                         onDismiss = { actionChapter = null },
                         onRename = { target ->
                             actionChapter = null
@@ -641,6 +767,7 @@ fun ReaderScreen(
                     RenameChapterDialog(
                         draft = renameTitleDraft,
                         isEffectiveDark = isEffectiveDark,
+                        appAccentColor = settings.appAccentColor,
                         onDraftChange = { renameTitleDraft = it },
                         onConfirm = {
                             viewModel.renameChapter(target.id, renameTitleDraft)
@@ -654,6 +781,7 @@ fun ReaderScreen(
                     DeleteChapterConfirmDialog(
                         chapterTitle = target.title,
                         isEffectiveDark = isEffectiveDark,
+                        appAccentColor = settings.appAccentColor,
                         onConfirm = {
                             viewModel.deleteChapter(target.id)
                             confirmDeleteChapter = null
@@ -701,6 +829,194 @@ fun ReaderScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+/** 未购 VIP 章节安全引导卡片：展示只读资产余额并提供跳转官方菠萝包购章与回流刷新 */
+@Composable
+private fun ReaderUnpurchasedChapterCard(
+    bookId: String,
+    bookTitle: String,
+    chapterTitle: String,
+    errorMessage: String,
+    account: SfAccount?,
+    wealth: SfWealth?,
+    isDarkReader: Boolean,
+    textColor: Color,
+    secondaryColor: Color,
+    accentColor: Color,
+    officialAppUnavailable: Boolean,
+    titleCopied: Boolean,
+    onCopyBookTitle: () -> Unit,
+    onLaunchOfficialApp: () -> Unit,
+    onOpenOfficialWeb: () -> Unit,
+    onRefreshChapter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cardBg = if (isDarkReader) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f)
+    val borderColor = if (isDarkReader) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
+    val badgeBg = if (isDarkReader) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
+    val cardShape = RoundedCornerShape(24.dp)
+    val hasWebFallback = remember(bookId) { SfOfficialAppLauncher.buildOfficialNovelUrl(bookId) != null }
+
+    CompositionLocalProvider(LocalInsideGlassOverlay provides true) {
+        Column(
+            modifier = modifier
+                .widthIn(max = 440.dp)
+                .fillMaxWidth()
+                .clip(cardShape)
+                .background(cardBg, cardShape)
+                .border(0.8.dp, borderColor, cardShape)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accentColor.copy(alpha = if (isDarkReader) 0.22f else 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Text(
+                text = "本章需要订阅",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = textColor
+            )
+
+            if (bookTitle.isNotBlank() || chapterTitle.isNotBlank()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (bookTitle.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "《$bookTitle》",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            TextButton(onClick = onCopyBookTitle) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentCopy,
+                                    contentDescription = "复制书名",
+                                    tint = accentColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (titleCopied) "已复制" else "复制书名",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accentColor
+                                )
+                            }
+                        }
+                    }
+                    if (chapterTitle.isNotBlank()) {
+                        Text(
+                            text = chapterTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryColor,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (errorMessage.isNotBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryColor,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            if (wealth != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                ) {
+                    Text(
+                        text = "当前账号余额：火券 ${wealth.fireMoney} · 代券 ${wealth.coupons}（仅展示，请在官方端购章）",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = textColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else if (account == null) {
+                Text(
+                    text = "若已在官方购买，请先返回菠萝包页登录同一账号",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = accentColor,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(Modifier.height(2.dp))
+
+            GlassCapsuleButton(
+                text = "前往官方菠萝包购章",
+                onClick = onLaunchOfficialApp,
+                filled = true,
+                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                modifier = Modifier.fillMaxWidth(),
+                height = 44.dp
+            )
+
+            if (officialAppUnavailable) {
+                Text(
+                    text = "本机未检测到官方菠萝包 App",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center
+                )
+                if (hasWebFallback) {
+                    GlassCapsuleButton(
+                        text = "在浏览器打开官方作品页",
+                        onClick = onOpenOfficialWeb,
+                        filled = false,
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 42.dp
+                    )
+                }
+            }
+
+            GlassCapsuleButton(
+                text = "我已购买，刷新本章",
+                onClick = onRefreshChapter,
+                filled = false,
+                icon = Icons.Rounded.Refresh,
+                modifier = Modifier.fillMaxWidth(),
+                height = 42.dp
+            )
         }
     }
 }

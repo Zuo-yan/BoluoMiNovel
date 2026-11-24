@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.novelai.assistant.data.db.ChapterEntity
@@ -14,8 +15,12 @@ import com.novelai.assistant.data.prefs.TtsEngineMode
 import com.novelai.assistant.data.repository.AiConfigRepository
 import com.novelai.assistant.data.repository.BookRepository
 import com.novelai.assistant.data.repository.TaskScene
+import com.novelai.assistant.data.sf.SfException
+import com.novelai.assistant.data.sf.SfFailureKind
 import com.novelai.assistant.data.text.ChapterTextParser
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -76,6 +82,8 @@ class TtsPlayer @Inject constructor(
         private set
     private var isFallbackMode = false
     private var fallbackJob: Job? = null
+    private var switchChapterJob: Job? = null
+    private var ttsSpeakRecoveryJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _ready = MutableStateFlow(false)
@@ -86,6 +94,10 @@ class TtsPlayer @Inject constructor(
 
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
+
+    /** 是否正在异步加载并切换下一章/上一章（期间保活前台服务，不因瞬时切换误判停服） */
+    private val _isSwitchingChapter = MutableStateFlow(false)
+    val isSwitchingChapter: StateFlow<Boolean> = _isSwitchingChapter.asStateFlow()
 
     /** 当前朗读到的段落序号（章节内） */
     private val _position = MutableStateFlow(0)
@@ -172,6 +184,9 @@ class TtsPlayer @Inject constructor(
     private var userModifiedAiVoice = false
     private var sessionForceSystemFallback = false
     private var activeUsingAiPipeline = false
+    private var pendingSwitchRetry: Pair<Int, Boolean>? = null
+    private var engineRebuildAttemptedForCurrentPlay = false
+    private var lastWakeLockAcquireAtMs = 0L
 
     // WakeLock 守护锁，防止息屏后 CPU 挂起
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -210,73 +225,7 @@ class TtsPlayer @Inject constructor(
     )
 
     init {
-        tts = TextToSpeech(context) { status ->
-            mainHandler.post {
-                initOk = (status == TextToSpeech.SUCCESS)
-                if (initOk) {
-                    val audioAttrs = android.media.AudioAttributes.Builder()
-                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                        .build()
-                    tts?.setAudioAttributes(audioAttrs)
-
-                    val result = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                        tts?.setLanguage(Locale.getDefault())
-                    }
-                    tts?.setSpeechRate(_rate.value)
-                    loadVoices()
-                    val voiceToApply = _voiceName.value ?: pendingSavedVoice
-                    pendingSavedVoice = null
-                    if (voiceToApply != null && applyVoiceToEngine(voiceToApply)) {
-                        _voiceName.value = voiceToApply
-                    }
-                    _ready.value = true
-                } else {
-                    isFallbackMode = true
-                    _ready.value = true
-                }
-            }
-        }
-
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                mainHandler.post {
-                    if (utteranceId?.startsWith(AUDITION_UTTERANCE_PREFIX) == true) return@post
-                    val item = utteranceId?.let { utteranceMap[it] } ?: return@post
-                    acquireWakeLock()
-                    _speaking.value = true
-                    _paused.value = false
-                    _position.value = item.paraIndex
-                    _currentParagraphText.value = rawParagraphs.getOrNull(item.paraIndex).orEmpty()
-                }
-            }
-
-            override fun onDone(utteranceId: String?) {
-                mainHandler.post {
-                    handleUtteranceCompletion(utteranceId)
-                }
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                mainHandler.post {
-                    handleUtteranceCompletion(utteranceId)
-                }
-            }
-
-            override fun onError(utteranceId: String?, errorCode: Int) {
-                mainHandler.post { handleUtteranceCompletion(utteranceId) }
-            }
-
-            override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                mainHandler.post {
-                    if (utteranceId?.startsWith(AUDITION_UTTERANCE_PREFIX) == true) {
-                        finishAudition(utteranceId)
-                    }
-                }
-            }
-        })
+        initTtsEngine()
 
         // 从偏好中恢复上次语速、音色、引擎模式与 AI 音色（进程重启后依然生效）
         playerScope.launch {
@@ -379,11 +328,99 @@ class TtsPlayer @Inject constructor(
         }
     }
 
+    private fun initTtsEngine(onInitialized: ((Boolean) -> Unit)? = null) {
+        var notified = false
+        var engineRef: TextToSpeech? = null
+        engineRef = TextToSpeech(context) { status ->
+            mainHandler.post {
+                if (tts !== engineRef) {
+                    if (!notified) {
+                        notified = true
+                        onInitialized?.invoke(false)
+                    }
+                    return@post
+                }
+                initOk = (status == TextToSpeech.SUCCESS)
+                if (initOk) {
+                    isFallbackMode = false
+                    val audioAttrs = android.media.AudioAttributes.Builder()
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .build()
+                    tts?.setAudioAttributes(audioAttrs)
+
+                    val result = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                    if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        tts?.setLanguage(Locale.getDefault())
+                    }
+                    tts?.setSpeechRate(_rate.value)
+                    loadVoices()
+                    val voiceToApply = _voiceName.value ?: pendingSavedVoice
+                    pendingSavedVoice = null
+                    if (voiceToApply != null && applyVoiceToEngine(voiceToApply)) {
+                        _voiceName.value = voiceToApply
+                    }
+                    _ready.value = true
+                } else {
+                    isFallbackMode = true
+                    _ready.value = true
+                }
+                if (!notified) {
+                    notified = true
+                    onInitialized?.invoke(initOk)
+                }
+            }
+        }
+        tts = engineRef
+        engineRef.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {
+                mainHandler.post {
+                    if (utteranceId?.startsWith(AUDITION_UTTERANCE_PREFIX) == true) return@post
+                    val item = utteranceId?.let { utteranceMap[it] } ?: return@post
+                    engineRebuildAttemptedForCurrentPlay = false
+                    acquireWakeLock()
+                    _speaking.value = true
+                    _paused.value = false
+                    _position.value = item.paraIndex
+                    _currentParagraphText.value = rawParagraphs.getOrNull(item.paraIndex).orEmpty()
+                }
+            }
+
+            override fun onDone(utteranceId: String?) {
+                mainHandler.post {
+                    handleUtteranceCompletion(utteranceId)
+                }
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                mainHandler.post {
+                    handleUtteranceCompletion(utteranceId)
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                mainHandler.post { handleUtteranceCompletion(utteranceId) }
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                mainHandler.post {
+                    if (utteranceId?.startsWith(AUDITION_UTTERANCE_PREFIX) == true) {
+                        finishAudition(utteranceId)
+                    }
+                }
+            }
+        })
+    }
+
     private fun acquireWakeLock() {
         try {
-            if (wakeLock?.isHeld != true) {
-                // 最长保持 2 小时，避免无限制泄漏，正常在停止/暂停时释放
-                wakeLock?.acquire(2 * 60 * 60 * 1000L)
+            val lock = wakeLock ?: return
+            val now = SystemClock.elapsedRealtime()
+            if (!lock.isHeld || now - lastWakeLockAcquireAtMs >= WAKE_LOCK_RENEW_INTERVAL_MS) {
+                // 最长保持 2 小时，避免无限制泄漏；连续听书超 30 分钟在切段/切章时自动续期，正常在停止/暂停时释放
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+                lastWakeLockAcquireAtMs = now
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -393,10 +430,12 @@ class TtsPlayer @Inject constructor(
     private fun releaseWakeLock() {
         try {
             if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
+                wakeLock.release()
             }
         } catch (e: Exception) {
             e.printStackTrace()
+        } finally {
+            lastWakeLockAcquireAtMs = 0L
         }
     }
 
@@ -596,12 +635,17 @@ class TtsPlayer @Inject constructor(
         sleepTimer.reset()
     }
 
+    fun clearChapterEndCallback() {
+        chapterEndCallback = null
+    }
+
     /**
      * 绑定书籍元数据及全书章节缓存，为前台展示与后台无感连播提供支持
      */
     fun bindBookContext(bookId: String, bookTitle: String, chapters: List<ChapterEntity>) {
         if (_currentBookId.value != bookId) {
             playbackGeneration++
+            pendingSwitchRetry = null
             sessionForceSystemFallback = false
             _lastError.value = null
         }
@@ -620,6 +664,7 @@ class TtsPlayer @Inject constructor(
         chapterTitle: String = _currentChapterTitle.value,
         onChapterEnd: (() -> Unit)? = null
     ) {
+        engineRebuildAttemptedForCurrentPlay = false
         playInternal(
             paragraphs = paragraphs,
             startIndex = startIndex,
@@ -636,7 +681,8 @@ class TtsPlayer @Inject constructor(
         chapterIndex: Int = _currentChapterIndex.value,
         chapterTitle: String = _currentChapterTitle.value,
         keepFallback: Boolean = false,
-        onChapterEnd: (() -> Unit)? = null
+        onChapterEnd: (() -> Unit)? = null,
+        cancelRecovery: Boolean = true
     ) {
         if (!keepFallback) {
             sessionForceSystemFallback = false
@@ -658,6 +704,14 @@ class TtsPlayer @Inject constructor(
         if (!useAiPipeline && !initOk && !isFallbackMode) return
 
         pausedByFocusLoss = false
+        pendingSwitchRetry = null
+        _isSwitchingChapter.value = false
+        switchChapterJob?.cancel()
+        switchChapterJob = null
+        if (cancelRecovery) {
+            ttsSpeakRecoveryJob?.cancel()
+            ttsSpeakRecoveryJob = null
+        }
         playbackGeneration++
         chapterEndCallback = onChapterEnd
         rawParagraphs = paragraphs
@@ -756,10 +810,76 @@ class TtsPlayer @Inject constructor(
             val next = queue[enqueuedCursor++]
             val mode = if (isInitial && index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             if (engine.speak(next.text, mode, null, next.utteranceId) != TextToSpeech.SUCCESS) {
-                stop()
+                scheduleSpeakRecovery(
+                    failedItem = next,
+                    mode = mode,
+                    continueLookaheadAfterFirst = (isInitial && index == 0)
+                )
                 return
             }
             _speaking.value = true
+        }
+    }
+
+    private fun scheduleSpeakRecovery(
+        failedItem: TtsQueueItem,
+        mode: Int,
+        continueLookaheadAfterFirst: Boolean
+    ) {
+        val requestGeneration = playbackGeneration
+        ttsSpeakRecoveryJob?.cancel()
+        ttsSpeakRecoveryJob = playerScope.launch {
+            delay(TTS_SPEAK_RETRY_DELAY_MS)
+            if (playbackGeneration != requestGeneration || _paused.value) return@launch
+
+            val retriedOk = runCatching {
+                tts?.speak(failedItem.text, mode, null, failedItem.utteranceId) == TextToSpeech.SUCCESS
+            }.getOrDefault(false)
+            if (retriedOk) {
+                _speaking.value = true
+                _lastError.value = null
+                TtsMediaManager.startService(context)
+                if (continueLookaheadAfterFirst) {
+                    feedTtsPipeline(isInitial = false)
+                }
+                return@launch
+            }
+
+            if (!engineRebuildAttemptedForCurrentPlay) {
+                engineRebuildAttemptedForCurrentPlay = true
+                runCatching {
+                    tts?.stop()
+                    tts?.shutdown()
+                }
+                tts = null
+                initOk = false
+
+                val initDeferred = CompletableDeferred<Boolean>()
+                initTtsEngine { ok ->
+                    if (!initDeferred.isCompleted) {
+                        initDeferred.complete(ok)
+                    }
+                }
+                val rebuiltOk = withTimeoutOrNull(TTS_REBUILD_TIMEOUT_MS) { initDeferred.await() } == true
+                if (playbackGeneration != requestGeneration || _paused.value) return@launch
+
+                if (rebuiltOk && initOk && rawParagraphs.isNotEmpty()) {
+                    playInternal(
+                        paragraphs = rawParagraphs,
+                        startIndex = failedItem.paraIndex,
+                        chapterIndex = _currentChapterIndex.value,
+                        chapterTitle = _currentChapterTitle.value,
+                        keepFallback = sessionForceSystemFallback,
+                        onChapterEnd = chapterEndCallback,
+                        cancelRecovery = false
+                    )
+                    return@launch
+                }
+            }
+
+            if (playbackGeneration == requestGeneration) {
+                gracefulPauseWithError("系统语音朗读异常，已暂停，请点播放重试")
+            }
         }
     }
 
@@ -815,30 +935,72 @@ class TtsPlayer @Inject constructor(
         val requestGeneration = playbackGeneration
         val bId = _currentBookId.value
 
-        playerScope.launch {
-            runCatching {
-                bookRepository.saveProgress(bId, targetIdx, list.size)
-            }
+        switchChapterJob?.cancel()
+        pendingSwitchRetry = null
+        _isSwitchingChapter.value = true
+        acquireWakeLock()
 
-            val loaded = try {
-                bookRepository.readableChapter(targetChapter.id)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                if (playbackGeneration == requestGeneration) stop()
-                return@launch
-            }
-            if (playbackGeneration != requestGeneration) return@launch
+        switchChapterJob = playerScope.launch {
+            try {
+                var loaded: ChapterEntity? = null
+                var lastFailure: Exception? = null
+                val maxAttempts = 1 + CHAPTER_SWITCH_RETRY_BACKOFF_MS.size
+                for (attempt in 0 until maxAttempts) {
+                    if (playbackGeneration != requestGeneration) return@launch
+                    try {
+                        loaded = bookRepository.readableChapter(targetChapter.id)
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastFailure = e
+                        val nonRetryableSf = e is SfException && (
+                            e.kind == SfFailureKind.AUTH ||
+                                e.kind == SfFailureKind.RISK ||
+                                e.kind == SfFailureKind.UNPURCHASED
+                            )
+                        if (nonRetryableSf || attempt >= CHAPTER_SWITCH_RETRY_BACKOFF_MS.size) {
+                            break
+                        }
+                        delay(CHAPTER_SWITCH_RETRY_BACKOFF_MS[attempt])
+                    }
+                }
 
-            val paragraphs = ChapterTextParser.splitParagraphs(loaded.content)
-            play(
-                paragraphs = paragraphs,
-                startIndex = 0,
-                chapterIndex = targetIdx,
-                chapterTitle = targetChapter.title,
-                onChapterEnd = null
-            )
-            TtsMediaManager.startService(context)
+                if (playbackGeneration != requestGeneration) return@launch
+
+                val resolvedChapter = loaded
+                if (resolvedChapter == null) {
+                    lastFailure?.printStackTrace()
+                    pendingSwitchRetry = delta to stopAtBoundary
+                    val errorMsg = if (delta < 0) {
+                        "自动切换上一章失败，请点播放重试"
+                    } else {
+                        "自动切换下一章失败，请点播放重试"
+                    }
+                    gracefulPauseWithError(errorMsg)
+                    return@launch
+                }
+
+                runCatching {
+                    bookRepository.saveProgress(bId, targetIdx, list.size)
+                }
+                _lastError.value = null
+                _isSwitchingChapter.value = false
+
+                val paragraphs = ChapterTextParser.splitParagraphs(resolvedChapter.content)
+                play(
+                    paragraphs = paragraphs,
+                    startIndex = 0,
+                    chapterIndex = targetIdx,
+                    chapterTitle = targetChapter.title,
+                    onChapterEnd = null
+                )
+                TtsMediaManager.startService(context)
+            } finally {
+                if (playbackGeneration == requestGeneration) {
+                    _isSwitchingChapter.value = false
+                }
+            }
         }
     }
 
@@ -853,10 +1015,35 @@ class TtsPlayer @Inject constructor(
         }
     }
 
+    /** 优雅暂停并保留当前章节/段落、通知栏与悬浮窗，等待用户点击播放重试 */
+    private fun gracefulPauseWithError(message: String) {
+        playbackGeneration++
+        fallbackJob?.cancel()
+        ttsSpeakRecoveryJob?.cancel()
+        ttsSpeakRecoveryJob = null
+        _isSwitchingChapter.value = false
+        _paused.value = true
+        _speaking.value = false
+        _aiBuffering.value = false
+        if (activeUsingAiPipeline) {
+            aiPipeline.pause()
+        } else {
+            runCatching { tts?.stop() }
+        }
+        releaseWakeLock()
+        audioFocusManager.abandonFocus()
+        _lastError.value = message
+    }
+
     /** 临时音频焦点避让（如来电通话），不调用 abandonFocus()，保留监听以在恢复焦点后自愈续播 */
     private fun pauseForTransientFocus() {
         playbackGeneration++
         fallbackJob?.cancel()
+        switchChapterJob?.cancel()
+        switchChapterJob = null
+        ttsSpeakRecoveryJob?.cancel()
+        ttsSpeakRecoveryJob = null
+        _isSwitchingChapter.value = false
         _paused.value = true
         _speaking.value = false
         _aiBuffering.value = false
@@ -873,7 +1060,12 @@ class TtsPlayer @Inject constructor(
         pausedByFocusLoss = false
         playbackGeneration++
         fallbackJob?.cancel()
-        if (!_speaking.value && !_paused.value) return
+        switchChapterJob?.cancel()
+        switchChapterJob = null
+        ttsSpeakRecoveryJob?.cancel()
+        ttsSpeakRecoveryJob = null
+        if (!_speaking.value && !_paused.value && !_isSwitchingChapter.value) return
+        _isSwitchingChapter.value = false
         _paused.value = true
         _speaking.value = false
         _aiBuffering.value = false
@@ -891,8 +1083,16 @@ class TtsPlayer @Inject constructor(
         pausedByFocusLoss = false
         if (!_paused.value) return
         _paused.value = false
+        _lastError.value = null
         audioFocusManager.requestFocus()
         acquireWakeLock()
+        val retrySwitch = pendingSwitchRetry
+        if (retrySwitch != null) {
+            pendingSwitchRetry = null
+            TtsMediaManager.startService(context)
+            playChapterByOffset(delta = retrySwitch.first, stopAtBoundary = retrySwitch.second)
+            return
+        }
         if (activeUsingAiPipeline && _engineMode.value == TtsEngineMode.AI_MODEL && !sessionForceSystemFallback) {
             _speaking.value = true
             aiPipeline.resume()
@@ -917,8 +1117,15 @@ class TtsPlayer @Inject constructor(
         pausedByFocusLoss = false
         sessionForceSystemFallback = false
         activeUsingAiPipeline = false
+        pendingSwitchRetry = null
+        engineRebuildAttemptedForCurrentPlay = false
         playbackGeneration++
         fallbackJob?.cancel()
+        switchChapterJob?.cancel()
+        switchChapterJob = null
+        ttsSpeakRecoveryJob?.cancel()
+        ttsSpeakRecoveryJob = null
+        _isSwitchingChapter.value = false
         _paused.value = false
         _speaking.value = false
         _aiBuffering.value = false
@@ -956,6 +1163,11 @@ class TtsPlayer @Inject constructor(
         private const val AUDITION_UTTERANCE_PREFIX = "audition_"
         private const val AUDITION_TEXT = "你好，这是当前音色的试听效果"
         private const val AI_AUDITION_TEXT = "你好，这是 AI 语音模型的试听效果，祝你听书愉快。"
+        private const val WAKE_LOCK_TIMEOUT_MS = 2L * 60L * 60L * 1000L
+        private const val WAKE_LOCK_RENEW_INTERVAL_MS = 30L * 60L * 1000L
+        private const val TTS_SPEAK_RETRY_DELAY_MS = 350L
+        private const val TTS_REBUILD_TIMEOUT_MS = 4000L
+        private val CHAPTER_SWITCH_RETRY_BACKOFF_MS = longArrayOf(800L, 2000L, 4000L)
 
         internal fun buildQueue(
             paragraphs: List<String>,

@@ -29,9 +29,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Image
@@ -48,6 +48,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,19 +65,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.novelai.assistant.data.prefs.BookshelfSort
+import com.novelai.assistant.data.sf.SfShelfBook
+import com.novelai.assistant.data.sf.SfOfficialAppLauncher
 import com.novelai.assistant.data.sf.ShelfUpdate
+import com.novelai.assistant.ui.cloud.CloudTopBarAvatarButton
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.AdaptiveGlassSheet
 import com.novelai.assistant.ui.components.AsyncCover
+import com.novelai.assistant.ui.components.BookshelfSortButton
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
 import com.novelai.assistant.ui.components.GlassFilterPill
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSearchCapsule
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
@@ -93,6 +105,7 @@ fun SfScreen(
     onOpenNovelBrowse: () -> Unit,
     onOpenComics: () -> Unit,
     onOpenRecommendations: () -> Unit,
+    onOpenCloudAccount: () -> Unit = {},
     viewModel: SfHomeViewModel = hiltViewModel()
 ) {
     LaunchedEffect(viewModel) { viewModel.restoreSession() }
@@ -100,17 +113,48 @@ fun SfScreen(
     val checkingUpdates by viewModel.checkingUpdates.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     val account by viewModel.account.collectAsStateWithLifecycle()
+    val sessionExpired by viewModel.sessionExpired.collectAsStateWithLifecycle()
+    val needsLogin = sessionExpired || state.needsLogin
     val safety by viewModel.safety.collectAsStateWithLifecycle()
     val wealth by viewModel.wealth.collectAsStateWithLifecycle()
     val locals by viewModel.localBooks.collectAsStateWithLifecycle()
+    val readingBooks by viewModel.readingBooks.collectAsStateWithLifecycle()
+    val sortState by viewModel.sortState.collectAsStateWithLifecycle()
     val task by viewModel.task.collectAsStateWithLifecycle()
     val cache by viewModel.cacheBytes.collectAsStateWithLifecycle()
+    val shelfMessage by viewModel.shelfMessage.collectAsStateWithLifecycle()
 
     var login by remember { mutableStateOf(false) }
     var accountSheet by remember { mutableStateOf(false) }
     var tasks by remember { mutableStateOf(false) }
     var clearCache by remember { mutableStateOf(false) }
     var toolsBook by remember { mutableStateOf<String?>(null) }
+    var pendingRemoveCloudBook by remember { mutableStateOf<SfShelfBook?>(null) }
+    var refreshAfterOfficialShelf by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val context = LocalContext.current
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (refreshAfterOfficialShelf) {
+            refreshAfterOfficialShelf = false
+            viewModel.refreshShelves()
+        }
+    }
+
+    LaunchedEffect(shelfMessage) {
+        shelfMessage?.let { msg ->
+            val result = snackbarHostState.showSnackbar(
+                message = msg.text,
+                actionLabel = if (msg.offerOfficialApp) "打开官方 App" else null,
+                withDismissAction = msg.offerOfficialApp
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                refreshAfterOfficialShelf = SfOfficialAppLauncher.launchOfficialApp(context)
+                if (!refreshAfterOfficialShelf) snackbarHostState.showSnackbar("请先安装官方菠萝包 App")
+            }
+            viewModel.clearShelfMessage()
+        }
+    }
 
     LaunchedEffect(state.localBookId, state.destination) {
         val id = state.localBookId ?: return@LaunchedEffect
@@ -125,385 +169,399 @@ fun SfScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
 
-    val progress = remember(locals) { locals.associateBy { it.id } }
-    val recent = remember(locals) { locals.firstOrNull { it.lastReadAt > 0 } }
+    val progress = remember(readingBooks) { readingBooks.associateBy { it.id } }
+    val recent = remember(readingBooks) { readingBooks.firstOrNull { it.lastReadAt > 0 } }
+    val cloudBooks = remember(state.books, progress, sortState) {
+        sortCloudShelf(state.books, progress, sortState.sort, sortState.direction)
+    }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottomInset = bottomBarContentPadding(24.dp)
 
     Scaffold(
         containerColor = Color.Transparent,
+        snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = bottomInset)) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { _ ->
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val extraSide = ((maxWidth - adaptive.maxContentWidth) / 2).coerceAtLeast(0.dp)
             val horizontalPad = adaptive.horizontalPadding + extraSide
 
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(adaptive.listGridColumns),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = horizontalPad,
-                    end = horizontalPad,
-                    top = statusTop + 8.dp,
-                    bottom = bottomInset
-                ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LargeTitleHeader(
-                            title = "菠萝包",
-                            subtitle = "好故事，接着读",
-                            horizontalPadding = 0.dp
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GlassCircleButton(
-                                    icon = Icons.Rounded.Explore,
-                                    contentDescription = "番茄小说",
+            GlassScrollContainerScope {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(adaptive.listGridColumns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPad,
+                        end = horizontalPad,
+                        top = statusTop + 8.dp,
+                        bottom = bottomInset
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LargeTitleHeader(
+                                title = "菠萝包",
+                                subtitle = "好故事，接着读",
+                                horizontalPadding = 0.dp
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassCircleButton(
+                                        icon = Icons.Rounded.Explore,
+                                        contentDescription = "番茄小说",
+                                        onClick = onOpenFanqie
+                                    )
+                                    GlassCircleButton(
+                                        icon = Icons.Rounded.Download,
+                                        contentDescription = "下载任务",
+                                        onClick = { tasks = true },
+                                        tint = if (task.running) accentText else primaryText
+                                    )
+                                    CloudTopBarAvatarButton(
+                                        onClick = onOpenCloudAccount
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassSearchCapsule(
+                                    query = "",
+                                    placeholder = "搜索书名 / 作者 / 书号或链接",
+                                    onClick = onOpenNovelBrowse,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .widthIn(max = 640.dp)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GlassFilterPill(
+                                    label = "分类找书",
+                                    selected = false,
+                                    leadingIcon = Icons.Rounded.Search,
+                                    onClick = onOpenNovelBrowse
+                                )
+                                GlassFilterPill(
+                                    label = "新书推荐",
+                                    selected = false,
+                                    leadingIcon = Icons.Rounded.AutoAwesome,
+                                    onClick = onOpenRecommendations
+                                )
+                                GlassFilterPill(
+                                    label = "漫画专区",
+                                    selected = false,
+                                    leadingIcon = Icons.Rounded.Image,
+                                    onClick = onOpenComics
+                                )
+                                GlassFilterPill(
+                                    label = "番茄小说",
+                                    selected = false,
+                                    leadingIcon = Icons.Rounded.Explore,
                                     onClick = onOpenFanqie
                                 )
-                                GlassCircleButton(
-                                    icon = Icons.Rounded.Download,
-                                    contentDescription = "下载任务",
-                                    onClick = { tasks = true },
-                                    tint = if (task.running) accentText else primaryText
-                                )
-                                GlassCircleButton(
-                                    icon = Icons.Rounded.AccountCircle,
-                                    contentDescription = "账号与缓存",
-                                    onClick = { accountSheet = true },
-                                    tint = if (account != null) accentText else primaryText
-                                )
                             }
                         }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            GlassSearchCapsule(
-                                query = "",
-                                placeholder = "搜索书名 / 作者 / 书号或链接",
-                                onClick = onOpenNovelBrowse,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .widthIn(max = 640.dp)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            GlassFilterPill(
-                                label = "分类找书",
-                                selected = false,
-                                leadingIcon = Icons.Rounded.Search,
-                                onClick = onOpenNovelBrowse
-                            )
-                            GlassFilterPill(
-                                label = "新书推荐",
-                                selected = false,
-                                leadingIcon = Icons.Rounded.AutoAwesome,
-                                onClick = onOpenRecommendations
-                            )
-                            GlassFilterPill(
-                                label = "漫画专区",
-                                selected = false,
-                                leadingIcon = Icons.Rounded.Image,
-                                onClick = onOpenComics
-                            )
-                            GlassFilterPill(
-                                label = "番茄小说",
-                                selected = false,
-                                leadingIcon = Icons.Rounded.Explore,
-                                onClick = onOpenFanqie
-                            )
-                        }
                     }
-                }
 
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    GlassSectionCard(
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { if (account == null) login = true else accountSheet = true }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            SfAvatar(account?.avatar, account?.name.orEmpty(), Modifier.size(40.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = account?.let {
-                                        it.name + (wealth?.let { w -> " · 火券 ${w.fireMoney} · 代券 ${w.coupons}" } ?: "")
-                                    } ?: "连接你的菠萝包书架",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryText
-                                )
-                                Text(
-                                    text = if (account == null) "登录后查看收藏，阅读已购章节" else "书架已连接 · 阅读进度保存在本机",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText
-                                )
-                            }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = "账号", tint = secondaryText)
-                        }
-                    }
-                }
-
-                if (safety.blocked) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        SfSafetyNotice(
-                            protection = safety,
-                            onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
-                            onForceBypass = { viewModel.forceBypassSafety() },
-                            onLogin = { login = true }
-                        )
-                    }
-                }
-
-                if (recent != null) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         GlassSectionCard(
-                            title = "继续阅读",
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onOpenBook(recent.id) }
-                                    .padding(16.dp),
+                                    .clickable {
+                                        if (account == null && !needsLogin && cache == 0L) login = true
+                                        else accountSheet = true
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                AsyncCover(
-                                    title = recent.title,
-                                    uri = recent.coverUri,
-                                    modifier = Modifier
-                                        .width(56.dp)
-                                        .height(78.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    maxDimension = 256
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
+                                SfAvatar(account?.avatar, account?.name.orEmpty(), Modifier.size(40.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = recent.title,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        text = if (needsLogin) "重新登录菠萝包" else account?.let {
+                                            it.name + (wealth?.let { w -> " · 火券 ${w.fireMoney} · 代券 ${w.coupons}" } ?: "")
+                                        } ?: "连接你的菠萝包书架",
+                                        style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = primaryText,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = primaryText
                                     )
                                     Text(
-                                        text = "读到第 ${recent.currentReadingChapterIndex + 1} 章 · ${recent.readingProgressPercent.toInt()}%",
+                                        text = when {
+                                            needsLogin -> "恢复登录后继续使用云端书架"
+                                            account == null -> "登录后查看收藏，阅读已购章节"
+                                            else -> "书架已连接 · 阅读进度保存在本机"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = accentText
+                                        color = secondaryText
                                     )
                                 }
-                                GlassCircleButton(
-                                    icon = Icons.Rounded.PlayArrow,
-                                    contentDescription = "继续阅读",
-                                    onClick = { onOpenBook(recent.id) },
-                                    tint = accentText
-                                )
+                                Icon(Icons.Rounded.ChevronRight, contentDescription = "账号", tint = secondaryText)
                             }
                         }
                     }
-                }
 
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    GlassSectionCard(
-                        title = if (account != null) "我的书架" else "本机菠萝包书籍",
-                        actionLabel = if (checkingUpdates) "正在检查 · 点击停止" else "检查更新",
-                        onActionClick = {
-                            if (checkingUpdates) viewModel.cancelUpdateCheck() else viewModel.checkUpdates()
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                    if (safety.blocked) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            SfSafetyNotice(
+                                protection = safety,
+                                onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
+                                onForceBypass = { viewModel.forceBypassSafety() },
+                                onLogin = { login = true }
+                            )
+                        }
+                    }
+
+                    if (recent != null) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            GlassSectionCard(
+                                title = "继续阅读",
+                                contentPadding = PaddingValues(0.dp)
                             ) {
-                                Text(
-                                    text = if (account != null) {
-                                        "云端书架共 ${state.books.size} 部"
-                                    } else {
-                                        "本地已导入 ${locals.size} 部"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText
-                                )
-                                if (account != null) {
-                                    GlassCircleButton(
-                                        icon = Icons.Rounded.Refresh,
-                                        contentDescription = "刷新书架",
-                                        onClick = { if (!state.busy) viewModel.refreshShelves() },
-                                        size = 36.dp,
-                                        tint = if (state.busy) secondaryText.copy(alpha = 0.45f) else primaryText
-                                    )
-                                }
-                            }
-                            if (state.shelves.isNotEmpty() && account != null) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        .clickable { onOpenBook(recent.id) }
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    state.shelves.forEach { (id, name) ->
-                                        GlassFilterPill(
-                                            label = name,
-                                            selected = state.selectedShelf == id,
-                                            onClick = { if (!state.busy) viewModel.selectShelf(id) }
+                                    AsyncCover(
+                                        title = recent.title,
+                                        uri = recent.coverUri,
+                                        modifier = Modifier
+                                            .width(56.dp)
+                                            .height(78.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        maxDimension = 256
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = recent.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = primaryText,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "读到第 ${recent.currentReadingChapterIndex + 1} 章 · ${recent.readingProgressPercent.toInt()}%",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = accentText
+                                        )
+                                    }
+                                    GlassCircleButton(
+                                        icon = Icons.Rounded.PlayArrow,
+                                        contentDescription = "继续阅读",
+                                        onClick = { onOpenBook(recent.id) },
+                                        tint = accentText
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        GlassSectionCard(
+                            title = if (account != null) "我的书架" else "本机菠萝包书籍",
+                            actionLabel = if (checkingUpdates) "正在检查 · 点击停止" else "检查更新",
+                            onActionClick = {
+                                if (checkingUpdates) viewModel.cancelUpdateCheck() else viewModel.checkUpdates()
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (account != null) {
+                                            "云端书架共 ${state.books.size} 部"
+                                        } else {
+                                            "本地已导入 ${locals.size} 部"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryText
+                                    )
+                                    if (account != null) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            BookshelfSortButton(
+                                                sort = sortState.sort,
+                                                direction = sortState.direction,
+                                                onSort = viewModel::setSort,
+                                                onToggleDirection = viewModel::toggleSortDirection,
+                                                size = 36.dp
+                                            )
+                                            GlassCircleButton(
+                                                icon = Icons.Rounded.Refresh,
+                                                contentDescription = "刷新书架",
+                                                onClick = { if (!state.busy) viewModel.refreshShelves() },
+                                                size = 36.dp,
+                                                tint = if (state.busy) secondaryText.copy(alpha = 0.45f) else primaryText
+                                            )
+                                        }
+                                    }
+                                }
+                                if (state.shelves.isNotEmpty() && account != null) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        state.shelves.forEach { (id, name) ->
+                                            GlassFilterPill(
+                                                label = name,
+                                                selected = state.selectedShelf == id,
+                                                onClick = { if (!state.busy) viewModel.selectShelf(id) }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (account != null && sortState.sort == BookshelfSort.DATE_ADDED && cloudBooks.any { it.addedToShelfAt == null }) {
+                                    Text(
+                                        "缺少加入时间的作品沿用云端顺序",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryText
+                                    )
+                                }
+                                if (state.busy) {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                                }
+                                state.error?.let { message ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Text(
+                                            text = message,
+                                            modifier = Modifier.padding(12.dp),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
                                         )
                                     }
                                 }
                             }
-                            if (state.busy) {
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
-                            }
-                            state.error?.let { message ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-                                    shape = RoundedCornerShape(14.dp)
+                        }
+                    }
+
+                    if (account != null) {
+                        items(cloudBooks, key = { it.id }) { book ->
+                            val local = progress["sf:${book.id}"]
+                            val update = updates["sf:${book.id}"]
+                            SfShelfBookGlassCard(
+                                title = book.title,
+                                author = book.author,
+                                cover = local?.coverUri ?: book.cover,
+                                progressText = local?.let {
+                                    "读到第 ${it.currentReadingChapterIndex + 1} 章 · ${it.readingProgressPercent.toInt()}%"
+                                } ?: "尚未阅读",
+                                update = update,
+                                onDownloadUpdate = { viewModel.downloadUpdates("sf:${book.id}") },
+                                onRead = { onOpenBook(local?.id ?: "sf:${book.id}") },
+                                onAction = { destination ->
+                                    if (local != null) viewModel.localAction(local.id, destination)
+                                    else viewModel.openRemote(book.id, destination)
+                                },
+                                onRemoveFromCloudShelf = if (state.selectedShelf != null) {
+                                    { pendingRemoveCloudBook = book }
+                                } else {
+                                    null
+                                }
+                            )
+                        }
+                    } else {
+                        items(locals, key = { it.id }) { book ->
+                            val update = updates[book.id]
+                            SfShelfBookGlassCard(
+                                title = book.title,
+                                author = book.author,
+                                cover = book.coverUri,
+                                progressText = "${book.readingProgressPercent.toInt()}% · ${book.totalChapters} 章",
+                                update = update,
+                                onDownloadUpdate = { viewModel.downloadUpdates(book.id) },
+                                onRead = { onOpenBook(book.id) },
+                                onAction = { viewModel.localAction(book.id, it) }
+                            )
+                        }
+                    }
+
+                    if (!state.busy && (if (account != null) state.books.isEmpty() else locals.isEmpty())) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            GlassSectionCard(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp)) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuBook,
+                                        contentDescription = null,
+                                        tint = accentText.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(46.dp)
+                                    )
                                     Text(
-                                        text = message,
-                                        modifier = Modifier.padding(12.dp),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        text = if (account == null) "把喜欢的故事带进来" else "这个书架还没有作品",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = primaryText
+                                    )
+                                    Text(
+                                        text = "可以通过搜索、分类排行榜，或直接输入书号/链接打开一本书。",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = secondaryText
+                                    )
+                                    GlassCapsuleButton(
+                                        text = "搜索或分类找小说",
+                                        onClick = onOpenNovelBrowse,
+                                        filled = true,
+                                        icon = Icons.Rounded.Search
                                     )
                                 }
                             }
                         }
                     }
-                }
 
-                if (account != null) {
-                    items(state.books, key = { it.id }) { book ->
-                        val local = progress["sf:${book.id}"]
-                        val update = updates["sf:${book.id}"]
-                        SfShelfBookGlassCard(
-                            title = book.title,
-                            author = book.author,
-                            cover = local?.coverUri ?: book.cover,
-                            progressText = local?.let {
-                                "读到第 ${it.currentReadingChapterIndex + 1} 章 · ${it.readingProgressPercent.toInt()}%"
-                            } ?: "尚未阅读",
-                            update = update,
-                            onDownloadUpdate = { viewModel.downloadUpdates("sf:${book.id}") },
-                            onRead = { onOpenBook(local?.id ?: "sf:${book.id}") },
-                            onAction = { destination ->
-                                if (local != null) viewModel.localAction(local.id, destination)
-                                else viewModel.openRemote(book.id, destination)
-                            }
-                        )
-                    }
-                    if (state.hasMore) {
+                    if (task.chapterIds.isNotEmpty() && (task.running || task.paused || task.failures.isNotEmpty())) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                GlassCapsuleButton(
-                                    text = "加载更多作品",
-                                    onClick = { viewModel.loadMore() },
-                                    filled = false,
-                                    enabled = !state.busy
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(locals, key = { it.id }) { book ->
-                        val update = updates[book.id]
-                        SfShelfBookGlassCard(
-                            title = book.title,
-                            author = book.author,
-                            cover = book.coverUri,
-                            progressText = "${book.readingProgressPercent.toInt()}% · ${book.totalChapters} 章",
-                            update = update,
-                            onDownloadUpdate = { viewModel.downloadUpdates(book.id) },
-                            onRead = { onOpenBook(book.id) },
-                            onAction = { viewModel.localAction(book.id, it) }
-                        )
-                    }
-                }
-
-                if (!state.busy && (if (account != null) state.books.isEmpty() else locals.isEmpty())) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        GlassSectionCard(contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp)) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MenuBook,
-                                    contentDescription = null,
-                                    tint = accentText.copy(alpha = 0.85f),
-                                    modifier = Modifier.size(46.dp)
-                                )
-                                Text(
-                                    text = if (account == null) "把喜欢的故事带进来" else "这个书架还没有作品",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryText
-                                )
-                                Text(
-                                    text = "可以通过搜索、分类排行榜，或直接输入书号/链接打开一本书。",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = secondaryText
-                                )
-                                GlassCapsuleButton(
-                                    text = "搜索或分类找小说",
-                                    onClick = onOpenNovelBrowse,
-                                    filled = true,
-                                    icon = Icons.Rounded.Search
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (task.chapterIds.isNotEmpty() && (task.running || task.paused || task.failures.isNotEmpty())) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        GlassSectionCard(contentPadding = PaddingValues(14.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { tasks = true },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, tint = accentText)
-                                Text(
-                                    text = "${task.title} · ${task.completed}/${task.chapterIds.size} · 查看下载",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = primaryText,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = secondaryText)
+                            GlassSectionCard(contentPadding = PaddingValues(14.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { tasks = true },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, tint = accentText)
+                                    Text(
+                                        text = "${task.title} · ${task.completed}/${task.chapterIds.size} · 查看下载",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = primaryText,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = secondaryText)
+                                }
                             }
                         }
                     }
@@ -750,6 +808,45 @@ fun SfScreen(
             }
         }
     }
+
+    pendingRemoveCloudBook?.let { book ->
+        val shelfName = state.shelves.firstOrNull { it.first == state.selectedShelf }?.second ?: "云端书架"
+        AdaptiveGlassDialog(onDismissRequest = { pendingRemoveCloudBook = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "移出云端书架",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText
+                )
+                Text(
+                    text = "确定将《${book.title}》从「$shelfName」移出吗？不会删除本机已缓存章节与阅读进度。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "取消",
+                        onClick = { pendingRemoveCloudBook = null },
+                        filled = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = "确认移出",
+                        onClick = {
+                            pendingRemoveCloudBook = null
+                            viewModel.removeBookFromCloudShelf(book)
+                        },
+                        filled = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -761,13 +858,14 @@ private fun SfShelfBookGlassCard(
     update: ShelfUpdate?,
     onDownloadUpdate: () -> Unit,
     onRead: () -> Unit,
-    onAction: (String) -> Unit
+    onAction: (String) -> Unit,
+    onRemoveFromCloudShelf: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
 
     LiquidGlassBox(
         modifier = Modifier
@@ -848,6 +946,20 @@ private fun SfShelfBookGlassCard(
                             text = { Text("下载与导出") },
                             onClick = { menu = false; onAction("tools") }
                         )
+                        if (onRemoveFromCloudShelf != null) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("移出云端书架", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = { menu = false; onRemoveFromCloudShelf() }
+                            )
+                        }
                     }
                 }
             }

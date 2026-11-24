@@ -2,6 +2,7 @@ package com.novelai.assistant
 
 import com.novelai.assistant.data.db.ChapterEntity
 import com.novelai.assistant.data.db.ChapterOriginType
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.sf.SfParagraphComment
 import com.novelai.assistant.data.sf.SfParagraphReply
 import com.novelai.assistant.ui.reader.ReaderTocTree
@@ -56,6 +57,14 @@ class ReaderRefactorTest {
         val aiOnly = ReaderTocTree.filterAndBuild(chapters, TocFilter.AI)
         assertEquals(listOf("a1", "a2"), aiOnly.map { it.chapter.id })
         assertEquals(listOf(0, 1), aiOnly.map { it.depth })
+
+        val descending = ReaderTocTree.filterAndBuild(chapters, TocFilter.ALL, SortDirection.DESC)
+        assertEquals(listOf("c2", "c1", "a1", "a2"), descending.map { it.chapter.id })
+        assertEquals(listOf(0, 0, 1, 2), descending.map { it.depth })
+        assertEquals(
+            listOf("c2", "c1"),
+            ReaderTocTree.filterAndBuild(chapters, TocFilter.ORIGINAL, SortDirection.DESC).map { it.chapter.id }
+        )
     }
 
     @Test

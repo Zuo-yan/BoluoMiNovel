@@ -54,6 +54,7 @@ import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
@@ -122,7 +123,7 @@ fun OnboardingScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryInk = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryInk = if (isDark) Color(0xFFBEBECA) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentInk = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentInk = MaterialTheme.colorScheme.primary
 
     val pagerState = rememberPagerState(pageCount = { pages.size })
     val scope = rememberCoroutineScope()
@@ -270,76 +271,78 @@ fun OnboardingScreen(
                             .fillMaxWidth()
                     ) { index ->
                         val page = pages[index]
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState()),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            LiquidGlassBox(
-                                modifier = Modifier.fillMaxWidth(),
-                                state = hazeState,
-                                cornerRadius = 28.dp,
-                                widgetSize = GlassWidgetSize.BIG,
-                                sceneType = GlassSceneType.GENERAL,
-                                interactive = false,
-                                skipRenderLayer = true,
-                                shadowElevation = 10.dp
+                        GlassScrollContainerScope {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState()),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 24.dp, vertical = 28.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                                LiquidGlassBox(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    state = hazeState,
+                                    cornerRadius = 28.dp,
+                                    widgetSize = GlassWidgetSize.BIG,
+                                    sceneType = GlassSceneType.GENERAL,
+                                    interactive = false,
+                                    skipRenderLayer = true,
+                                    shadowElevation = 10.dp
                                 ) {
-                                    Box(
+                                    Column(
                                         modifier = Modifier
-                                            .size(84.dp)
-                                            .clip(CircleShape)
-                                            .background(accentInk.copy(alpha = if (isDark) 0.22f else 0.12f))
-                                            .border(
-                                                0.8.dp,
-                                                accentInk.copy(alpha = 0.35f),
-                                                CircleShape
-                                            ),
-                                        contentAlignment = Alignment.Center
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        Icon(
-                                            imageVector = page.icon,
-                                            contentDescription = null,
-                                            tint = accentInk,
-                                            modifier = Modifier.size(40.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(84.dp)
+                                                .clip(CircleShape)
+                                                .background(accentInk.copy(alpha = if (isDark) 0.22f else 0.12f))
+                                                .border(
+                                                    0.8.dp,
+                                                    accentInk.copy(alpha = 0.35f),
+                                                    CircleShape
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = page.icon,
+                                                contentDescription = null,
+                                                tint = accentInk,
+                                                modifier = Modifier.size(40.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(14.dp))
+                                        Text(
+                                            text = page.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accentInk,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = page.title,
+                                            style = MaterialTheme.typography.headlineSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = primaryInk,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = page.subtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = secondaryInk,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(Modifier.height(20.dp))
+                                        OnboardingStepList(
+                                            lines = page.body,
+                                            isDark = isDark,
+                                            primaryInk = primaryInk,
+                                            accentInk = accentInk
                                         )
                                     }
-                                    Spacer(Modifier.height(14.dp))
-                                    Text(
-                                        text = page.badge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = accentInk,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = page.title,
-                                        style = MaterialTheme.typography.headlineSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = primaryInk,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = page.subtitle,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = secondaryInk,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(Modifier.height(20.dp))
-                                    OnboardingStepList(
-                                        lines = page.body,
-                                        isDark = isDark,
-                                        primaryInk = primaryInk,
-                                        accentInk = accentInk
-                                    )
                                 }
                             }
                         }

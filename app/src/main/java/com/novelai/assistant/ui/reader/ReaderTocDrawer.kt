@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Bookmarks
@@ -60,8 +62,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.items
 import com.novelai.assistant.data.db.BookmarkEntity
 import com.novelai.assistant.data.db.ChapterEntity
+import com.novelai.assistant.data.prefs.AppAccentColor
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.AdaptiveGlassSheet
+import com.novelai.assistant.ui.components.GlassBackdropPolicy
 import com.novelai.assistant.ui.components.GlassSceneType
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
@@ -87,6 +92,7 @@ internal fun BoxScope.ReaderTocDrawer(
     totalChapters: Int,
     drawerTab: ReaderDrawerTab,
     tocFilter: TocFilter,
+    tocDirection: SortDirection,
     tocItems: List<TocItem>,
     bookmarks: List<BookmarkEntity>,
     isCurrentBookmarked: Boolean,
@@ -95,6 +101,7 @@ internal fun BoxScope.ReaderTocDrawer(
     onDismiss: () -> Unit,
     onSelectDrawerTab: (ReaderDrawerTab) -> Unit,
     onSelectFilter: (TocFilter) -> Unit,
+    onToggleTocDirection: () -> Unit,
     onSelectChapter: (ChapterEntity) -> Unit,
     onLongClickChapter: (ChapterEntity) -> Unit,
     onToggleCurrentBookmark: () -> Unit,
@@ -158,8 +165,8 @@ internal fun BoxScope.ReaderTocDrawer(
                     widgetSize = GlassWidgetSize.BIG,
                     sceneType = GlassSceneType.IMMERSIVE,
                     interactive = false,
-                    skipRenderLayer = true,
-                    shadowElevation = 18.dp
+                    shadowElevation = 18.dp,
+                    backdropPolicy = GlassBackdropPolicy.COMPOSE_LIVE_BLUR
                 ) {
                     Column(
                         Modifier
@@ -180,6 +187,16 @@ internal fun BoxScope.ReaderTocDrawer(
                                 color = primaryText,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (drawerTab == ReaderDrawerTab.TOC) {
+                                IconButton(onClick = onToggleTocDirection) {
+                                    Icon(
+                                        if (tocDirection == SortDirection.DESC) Icons.Rounded.ArrowDownward
+                                            else Icons.Rounded.ArrowUpward,
+                                        contentDescription = "切换目录正倒序，当前${tocDirection.label}",
+                                        tint = secondaryText
+                                    )
+                                }
+                            }
                             IconButton(onClick = onDismiss) {
                                 Icon(
                                     Icons.Rounded.Close,
@@ -417,6 +434,7 @@ internal fun BoxScope.ReaderTocDrawer(
 internal fun ChapterActionSheet(
     chapter: ChapterEntity,
     isEffectiveDark: Boolean,
+    appAccentColor: AppAccentColor = AppAccentColor.INDIGO,
     onDismiss: () -> Unit,
     onRename: (ChapterEntity) -> Unit,
     onDelete: (ChapterEntity) -> Unit
@@ -427,7 +445,7 @@ internal fun ChapterActionSheet(
     val cardBorder = if (isEffectiveDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.06f)
     val deleteTint = if (isEffectiveDark) Color(0xFFFF6B81) else MaterialTheme.colorScheme.error
 
-    NovelAITheme(darkTheme = isEffectiveDark) {
+    NovelAITheme(darkTheme = isEffectiveDark, accentColor = appAccentColor) {
         AdaptiveGlassSheet(
             onDismissRequest = onDismiss,
             maxWidth = adaptive.maxDialogSheetWidth,
@@ -470,7 +488,7 @@ internal fun ChapterActionSheet(
                         Icon(
                             Icons.Rounded.Edit,
                             contentDescription = null,
-                            tint = if (isEffectiveDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(12.dp))
@@ -518,15 +536,16 @@ internal fun ChapterActionSheet(
 internal fun RenameChapterDialog(
     draft: String,
     isEffectiveDark: Boolean,
+    appAccentColor: AppAccentColor = AppAccentColor.INDIGO,
     onDraftChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val primaryText = if (isEffectiveDark) NovelColors.GlassOnDarkText else MaterialTheme.colorScheme.onSurface
     val secondaryText = if (isEffectiveDark) Color(0xFFA8A8B6) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isEffectiveDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary
 
-    NovelAITheme(darkTheme = isEffectiveDark) {
+    NovelAITheme(darkTheme = isEffectiveDark, accentColor = appAccentColor) {
+        val accentColor = MaterialTheme.colorScheme.primary
         AdaptiveGlassDialog(onDismissRequest = onDismiss) {
             Text(
                 "重命名章节",
@@ -578,6 +597,7 @@ internal fun RenameChapterDialog(
 internal fun DeleteChapterConfirmDialog(
     chapterTitle: String,
     isEffectiveDark: Boolean,
+    appAccentColor: AppAccentColor = AppAccentColor.INDIGO,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -585,7 +605,7 @@ internal fun DeleteChapterConfirmDialog(
     val secondaryText = if (isEffectiveDark) Color(0xFFA8A8B6) else MaterialTheme.colorScheme.onSurfaceVariant
     val errorColor = if (isEffectiveDark) Color(0xFFFF6B81) else MaterialTheme.colorScheme.error
 
-    NovelAITheme(darkTheme = isEffectiveDark) {
+    NovelAITheme(darkTheme = isEffectiveDark, accentColor = appAccentColor) {
         AdaptiveGlassDialog(onDismissRequest = onDismiss) {
             Text(
                 "删除章节《$chapterTitle》？",

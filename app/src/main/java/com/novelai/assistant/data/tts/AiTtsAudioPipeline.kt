@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.PlaybackParams
+import android.os.PowerManager
 import android.util.Log
 import kotlin.math.abs
 import com.novelai.assistant.data.network.TtsSynthesisClient
@@ -17,11 +18,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -262,7 +265,15 @@ class AiTtsAudioPipeline @Inject constructor(
             if (doubleCheck != null && doubleCheck.length() > 0L) {
                 return@withPermit Result.success(doubleCheck)
             }
-            val synth = synthesisClient.synthesize(config, model, text, voice)
+            var synth = synthesisClient.synthesize(config, model, text, voice)
+            for (backoffMs in SYNTH_RETRY_BACKOFF_MS) {
+                if (synth.isSuccess) break
+                val err = synth.exceptionOrNull()
+                if (!isRetryableSynthesisError(err)) break
+                Log.w(TAG, "AI TTS synthesis transient failure (${err?.message}), retrying in ${backoffMs}ms")
+                delay(backoffMs)
+                synth = synthesisClient.synthesize(config, model, text, voice)
+            }
             synth.mapCatching { audio ->
                 val target = File(cacheDir, "$hash.${audio.extension}")
                 val temp = File(cacheDir, "$hash.${audio.extension}.tmp")
@@ -289,6 +300,7 @@ class AiTtsAudioPipeline @Inject constructor(
         val mp = MediaPlayer()
         mediaPlayer = mp
         try {
+            mp.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -342,6 +354,7 @@ class AiTtsAudioPipeline @Inject constructor(
         val mp = MediaPlayer()
         auditionPlayer = mp
         try {
+            mp.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -435,12 +448,45 @@ class AiTtsAudioPipeline @Inject constructor(
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private fun isRetryableSynthesisError(error: Throwable?): Boolean {
+        if (error == null || error is CancellationException || error is IllegalArgumentException) {
+            return false
+        }
+        if (error is IOException || error.cause is IOException) {
+            return true
+        }
+        val msg = error.message.orEmpty()
+        if (msg.contains("HTTP 400") ||
+            msg.contains("HTTP 401") ||
+            msg.contains("HTTP 403") ||
+            msg.contains("HTTP 404") ||
+            msg.contains("不支持") ||
+            msg.contains("不能为空")
+        ) {
+            return false
+        }
+        return msg.contains("超时") ||
+            msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("timed out", ignoreCase = true) ||
+            msg.contains("connection", ignoreCase = true) ||
+            msg.contains("reset", ignoreCase = true) ||
+            msg.contains("network", ignoreCase = true) ||
+            msg.contains("空的音频流") ||
+            msg.contains("HTTP 429") ||
+            msg.contains("HTTP 500") ||
+            msg.contains("HTTP 502") ||
+            msg.contains("HTTP 503") ||
+            msg.contains("HTTP 504") ||
+            msg.contains("429")
+    }
+
     companion object {
         private const val TAG = "AiTts"
         private const val CACHE_VERSION = "v2"
         private const val LOOKAHEAD_COUNT = 2
         private const val MAX_CACHE_BYTES = 50L * 1024L * 1024L
         private const val TARGET_CACHE_BYTES = 35L * 1024L * 1024L
+        private val SYNTH_RETRY_BACKOFF_MS = longArrayOf(600L, 1500L)
         private val SUPPORTED_EXTENSIONS = listOf("wav", "mp3", "ogg", "aac", "flac")
     }
 }

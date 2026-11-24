@@ -46,7 +46,6 @@ import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -121,7 +120,6 @@ internal fun OutlineAndMemoryCard(
     totalChapterCount: Int,
     persistedVectorCount: Int,
     hazeState: HazeState?,
-    onToggleUseOutline: () -> Unit,
     onSelectBeat: (OutlineBeat) -> Unit,
     onClearSelectedBeat: () -> Unit,
     onToggleBeatCompleted: (OutlineBeat) -> Unit,
@@ -133,91 +131,76 @@ internal fun OutlineAndMemoryCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = if (isDark) Color(0xFFB5B5C2) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
 
-    val useOutline = outline?.useInContinuation ?: true
     val hasMaster = !outline?.masterOutline.isNullOrBlank()
     val hasPlan = !outline?.upcomingPlan.isNullOrBlank()
     val hasOutline = hasMaster || hasPlan || outlineBeats.isNotEmpty()
 
     GlassSectionCard(
-        title = "大纲 × 续写双轮联动控制台",
-        actionLabel = "编辑 / 缓存",
+        title = "长期大纲与分章细纲",
+        actionLabel = "编辑 / 记忆",
         onActionClick = onOpenOutlineEditor,
         state = hazeState,
         contentPadding = PaddingValues(14.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 顶部状态与总开关
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = if (hasOutline) "续写自动遵循长期大纲" else "尚未制定长期大纲",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = primaryText
-                        )
-                        if (outlineBeats.isNotEmpty()) {
-                            val lowRemaining = remainingUnwrittenBeatsCount <= 2
-                            val badgeBg = when {
-                                remainingUnwrittenBeatsCount == 0 -> NovelColors.Amber.copy(alpha = if (isDark) 0.24f else 0.16f)
-                                lowRemaining -> NovelColors.Amber.copy(alpha = if (isDark) 0.20f else 0.14f)
-                                else -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.13f)
-                            }
-                            val badgeFg = when {
-                                remainingUnwrittenBeatsCount == 0 || lowRemaining -> if (isDark) NovelColors.Amber else Color(0xFF9C5B00)
-                                else -> accentColor
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = badgeBg
-                            ) {
-                                Text(
-                                    text = "细纲余 $remainingUnwrittenBeatsCount/${outlineBeats.size} 章",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = badgeFg,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (hasOutline) "当前按长期大纲与细纲推进" else "尚未制定长期大纲",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryText
+                    )
+                    if (outlineBeats.isNotEmpty()) {
+                        val lowRemaining = remainingUnwrittenBeatsCount <= 2
+                        val badgeBg = when {
+                            remainingUnwrittenBeatsCount == 0 -> NovelColors.Amber.copy(alpha = if (isDark) 0.24f else 0.16f)
+                            lowRemaining -> NovelColors.Amber.copy(alpha = if (isDark) 0.20f else 0.14f)
+                            else -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.24f else 0.13f)
+                        }
+                        val badgeFg = when {
+                            remainingUnwrittenBeatsCount == 0 || lowRemaining -> if (isDark) NovelColors.Amber else Color(0xFF9C5B00)
+                            else -> accentColor
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = badgeBg
+                        ) {
+                            Text(
+                                text = "细纲余 $remainingUnwrittenBeatsCount/${outlineBeats.size} 章",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
                         }
                     }
-                    Text(
-                        text = if (hasOutline) {
-                            buildString {
-                                if (hasMaster) append("总纲：${stripMarkdownPlainPreview(outline?.masterOutline.orEmpty()).take(40)}")
-                                if (!hasMaster && hasPlan) append("细纲：${stripMarkdownPlainPreview(outline?.upcomingPlan.orEmpty()).take(40)}")
-                                if (hasMaster && outlineBeats.isEmpty() && hasPlan) {
-                                    append(" · 近期：${stripMarkdownPlainPreview(outline?.upcomingPlan.orEmpty()).take(26)}")
-                                }
-                            }.ifBlank { "已加载长期大纲与分章细纲" }
-                        } else {
-                            "先用 AI 梳理 6~8 章细纲并直接带入续写，点选即可同步章名与剧情要点"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = secondaryText,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                Switch(
-                    checked = useOutline,
-                    onCheckedChange = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleUseOutline()
-                    }
+                Text(
+                    text = if (hasOutline) {
+                        buildString {
+                            if (hasMaster) append("总纲：${stripMarkdownPlainPreview(outline?.masterOutline.orEmpty()).take(48)}")
+                            if (!hasMaster && hasPlan) append("细纲：${stripMarkdownPlainPreview(outline?.upcomingPlan.orEmpty()).take(48)}")
+                            if (hasMaster && outlineBeats.isEmpty() && hasPlan) {
+                                append(" · 近期：${stripMarkdownPlainPreview(outline?.upcomingPlan.orEmpty()).take(26)}")
+                            }
+                        }.ifBlank { "已加载长期大纲与分章细纲" }
+                    } else {
+                        "可先与 AI 聊几句梳理主线并拆出 6~8 章细纲，或点「手写大纲」直接录入"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryText,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // 记忆缓存 & 快捷动作胶囊行
+            // 精简状态胶囊行（记忆缓存 + 已讨论条数）
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -225,7 +208,8 @@ internal fun OutlineAndMemoryCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.50f else 0.65f)
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.50f else 0.65f),
+                    onClick = onOpenOutlineEditor
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -251,72 +235,14 @@ internal fun OutlineAndMemoryCard(
                 if (discussionCount > 0) {
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.72f else 0.85f)
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.72f else 0.85f),
+                        onClick = onOpenDiscussion
                     ) {
                         Text(
                             text = "已讨论 $discussionCount 条",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.11f),
-                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenDiscussion()
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Forum,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "剧情讨论",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = accentColor
-                        )
-                    }
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
-                    border = BorderStroke(
-                        0.6.dp,
-                        if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
-                    ),
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenOutlineEditor()
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.EditNote,
-                            contentDescription = null,
-                            tint = secondaryText,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Text(
-                            text = "编辑",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = primaryText
                         )
                     }
                 }
@@ -790,7 +716,7 @@ internal fun SuggestTitleCapsuleButton(
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val haptics = LocalHapticFeedback.current
     Surface(
         shape = CircleShape,
@@ -853,7 +779,7 @@ internal fun RecommendedTitleChipsRow(
     if (recommendedTitles.isEmpty()) return
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val haptics = LocalHapticFeedback.current
 
     LazyRow(
@@ -937,7 +863,7 @@ internal fun PendingOutlineProposalCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = if (isDark) Color(0xFFB5B5C2) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val haptics = LocalHapticFeedback.current
 
     Surface(
@@ -1126,10 +1052,10 @@ internal fun AnchorChapterSelectorBar(
                         selected -> BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
                         else -> null
                     }
-                    val segTextColor = when {
-                        selected && isDark -> NovelColors.GlassAccentBlueDark
-                        selected -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    val segTextColor = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Surface(
                         shape = RoundedCornerShape(11.dp),
@@ -1342,7 +1268,7 @@ internal fun PlotDiscussionDialog(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val bodyTextColor = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryTextColor = if (isDark) Color(0xFFB5B5C2) else MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val dialogShape = RoundedCornerShape(28.dp)
     val dialogBg = if (isDark) Color(0xFF151622) else Color(0xFFF7F8FC)
     val dialogBorder = Brush.verticalGradient(
@@ -1762,22 +1688,38 @@ internal fun PlotDiscussionDialog(
     }
 
     if (confirmClear) {
-        AlertDialog(
+        val adaptive = LocalAdaptiveMetrics.current
+        AdaptiveGlassDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空剧情讨论记录？") },
-            text = { Text("只会清空本页对话记录，已写入「长期大纲」的内容会保留。") },
-            confirmButton = {
+            maxWidth = adaptive.maxDialogSheetWidth
+        ) {
+            Text(
+                text = "清空剧情讨论记录？",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = bodyTextColor
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "只会清空本页对话记录，已写入「长期大纲」的内容会保留。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = secondaryTextColor
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
                 TextButton(onClick = {
                     confirmClear = false
                     onClearDiscussion()
                 }) {
                     Text("清空", color = MaterialTheme.colorScheme.error)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
             }
-        )
+        }
     }
 
     if (showAnchorPicker) {
@@ -2242,11 +2184,29 @@ internal fun OutlineEditorDialog(
     }
 
     if (confirmClear) {
-        AlertDialog(
+        AdaptiveGlassDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("清空本书长期大纲？") },
-            text = { Text("将清除当前保存的全书总纲与近期规划，剧情讨论记录仍可保留。") },
-            confirmButton = {
+            maxWidth = adaptive.maxDialogSheetWidth
+        ) {
+            Text(
+                text = "清空本书长期大纲？",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = bodyTextColor
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "将清除当前保存的全书总纲与近期规划，剧情讨论记录仍可保留。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                Spacer(Modifier.width(8.dp))
                 TextButton(onClick = {
                     confirmClear = false
                     masterText = ""
@@ -2256,10 +2216,7 @@ internal fun OutlineEditorDialog(
                 }) {
                     Text("确认清空", color = MaterialTheme.colorScheme.error)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
             }
-        )
+        }
     }
 }

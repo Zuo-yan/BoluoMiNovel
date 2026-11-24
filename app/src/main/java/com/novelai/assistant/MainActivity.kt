@@ -9,6 +9,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.novelai.assistant.data.cloud.CloudAccount
+import com.novelai.assistant.data.cloud.CloudSync
+import com.novelai.assistant.data.cloud.CloudWork
 import com.novelai.assistant.data.generation.GenerationNavBus
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.tts.ListeningNavBus
@@ -16,6 +20,7 @@ import com.novelai.assistant.ui.novel.AppViewModel
 import com.novelai.assistant.ui.novel.NovelApp
 import com.novelai.assistant.ui.theme.NovelAITheme
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -27,6 +32,10 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var generationNavBus: GenerationNavBus
 
+    @Inject internal lateinit var cloudWork: CloudWork
+    @Inject internal lateinit var cloudAccount: CloudAccount
+    @Inject internal lateinit var cloudSync: CloudSync
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         checkListeningIntent(intent)
@@ -34,6 +43,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val appViewModel: AppViewModel = hiltViewModel()
             val themeMode by appViewModel.appThemeMode.collectAsStateWithLifecycle()
+            val accentColor by appViewModel.appAccentColor.collectAsStateWithLifecycle()
             val darkTheme = when (themeMode) {
                 AppThemeMode.DARK -> true
                 AppThemeMode.LIGHT -> false
@@ -58,7 +68,7 @@ class MainActivity : ComponentActivity() {
                 }
                 onDispose {}
             }
-            NovelAITheme(darkTheme = darkTheme) {
+            NovelAITheme(darkTheme = darkTheme, accentColor = accentColor) {
                 NovelApp(
                     listeningNavBus = listeningNavBus,
                     generationNavBus = generationNavBus
@@ -71,6 +81,23 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         checkListeningIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        cloudWork.schedule()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (cloudAccount.hasPendingLogin.value) {
+            lifecycleScope.launch {
+                if (cloudAccount.resumePendingLogin()) {
+                    cloudSync.ensureAutoEnabled()
+                    cloudWork.schedule()
+                }
+            }
+        }
     }
 
     private fun checkListeningIntent(intent: Intent?) {

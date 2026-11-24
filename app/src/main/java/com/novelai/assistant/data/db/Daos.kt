@@ -13,14 +13,21 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE inBookshelf = 1 ORDER BY lastReadAt DESC, createdAt DESC")
     fun observeAll(): Flow<List<BookEntity>>
 
+    @Query("SELECT * FROM books WHERE sourceType = :sourceType ORDER BY lastReadAt DESC, createdAt DESC")
+    fun observeBySource(sourceType: BookSourceType): Flow<List<BookEntity>>
+
     @Query("SELECT * FROM books WHERE id = :id")
     fun observeById(id: String): Flow<BookEntity?>
 
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun getById(id: String): BookEntity?
 
-    @Query("UPDATE books SET inBookshelf = :inBookshelf WHERE id = :bookId")
-    suspend fun updateInBookshelf(bookId: String, inBookshelf: Boolean)
+    @Query("""
+        UPDATE books SET inBookshelf = :inBookshelf,
+            bookshelfAddedAt = CASE WHEN :inBookshelf THEN :addedAt ELSE NULL END
+        WHERE id = :bookId AND inBookshelf != :inBookshelf
+    """)
+    suspend fun updateInBookshelf(bookId: String, inBookshelf: Boolean, addedAt: Long = System.currentTimeMillis())
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(book: BookEntity)
@@ -87,6 +94,9 @@ interface ChapterDao {
 
     @Query("SELECT COUNT(*) FROM chapters WHERE bookId = :bookId")
     suspend fun countByBook(bookId: String): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM chapters WHERE bookId = :bookId AND remoteId IS NOT NULL)")
+    suspend fun hasRemoteChapters(bookId: String): Boolean
 
     @Query("DELETE FROM chapters WHERE bookId = :bookId")
     suspend fun deleteByBook(bookId: String)
@@ -225,4 +235,67 @@ interface BookmarkDao {
 
     @Query("DELETE FROM bookmarks WHERE bookId = :bookId")
     suspend fun deleteByBook(bookId: String)
+}
+
+@Dao
+interface CreationProjectDao {
+    @Query("SELECT * FROM creation_projects ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<CreationProjectEntity>>
+
+    @Query("SELECT * FROM creation_projects WHERE id = :id")
+    fun observeById(id: String): Flow<CreationProjectEntity?>
+
+    @Query("SELECT * FROM creation_projects WHERE id = :id")
+    suspend fun getById(id: String): CreationProjectEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(project: CreationProjectEntity)
+
+    @Query("DELETE FROM creation_projects WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("UPDATE creation_projects SET linkedBookId = NULL WHERE linkedBookId = :bookId")
+    suspend fun clearLinkedBook(bookId: String)
+}
+
+@Dao
+interface CreationMessageDao {
+    @Query("SELECT * FROM creation_messages WHERE projectId = :projectId ORDER BY timestamp ASC")
+    fun observeByProject(projectId: String): Flow<List<CreationMessageEntity>>
+
+    @Query("SELECT * FROM creation_messages WHERE projectId = :projectId ORDER BY timestamp DESC LIMIT :limit")
+    suspend fun getRecent(projectId: String, limit: Int): List<CreationMessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(message: CreationMessageEntity)
+
+    @Query("DELETE FROM creation_messages WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
+}
+
+@Dao
+interface CreationReferenceDao {
+    @Query("SELECT * FROM creation_references WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun observeByProject(projectId: String): Flow<List<CreationReferenceEntity>>
+
+    @Query("SELECT * FROM creation_references WHERE projectId = :projectId ORDER BY createdAt DESC")
+    suspend fun getByProject(projectId: String): List<CreationReferenceEntity>
+
+    @Query("SELECT * FROM creation_references WHERE projectId = :projectId AND enabled = 1 ORDER BY createdAt ASC")
+    suspend fun getEnabledByProject(projectId: String): List<CreationReferenceEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(reference: CreationReferenceEntity)
+
+    @Query("UPDATE creation_references SET enabled = :enabled WHERE id = :id")
+    suspend fun updateEnabled(id: String, enabled: Boolean)
+
+    @Query("UPDATE creation_references SET role = :role WHERE id = :id")
+    suspend fun updateRole(id: String, role: ReferenceRole)
+
+    @Query("DELETE FROM creation_references WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM creation_references WHERE projectId = :projectId")
+    suspend fun deleteByProject(projectId: String)
 }

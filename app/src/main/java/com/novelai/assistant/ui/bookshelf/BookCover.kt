@@ -184,9 +184,7 @@ fun BookCover(
                         modifier = Modifier
                             .fillMaxHeight()
                             .fillMaxWidth(fraction = (progress / 100f).coerceIn(0.03f, 1f))
-                            .background(
-                                if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
-                            )
+                            .background(MaterialTheme.colorScheme.primary)
                     )
                 }
             }
@@ -204,13 +202,12 @@ private fun CoverGlassPill(
     val pillShape = RoundedCornerShape(percent = 50)
     // 封面图文复杂，深浅主题下均采用高对比度半透明磨砂底与清晰文字
     val bgColor = when {
-        accent && isDark -> NovelColors.Indigo.copy(alpha = 0.86f)
-        accent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+        accent -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.90f else 0.88f)
         isDark -> Color(0xCC12141C)
         else -> Color(0xDBFFFFFF)
     }
     val textColor = when {
-        accent -> Color.White
+        accent -> MaterialTheme.colorScheme.onPrimary
         isDark -> NovelColors.GlassOnDarkText
         else -> NovelColors.GlassOnLightText
     }

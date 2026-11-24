@@ -71,17 +71,28 @@ import com.novelai.assistant.ui.components.LargeTitleHeader
 import com.novelai.assistant.ui.components.LiquidGlassBox
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
 import com.novelai.assistant.ui.components.LocalGlassHazeState
+import com.novelai.assistant.ui.components.SegmentedControl
 import com.novelai.assistant.ui.components.adaptiveContentPadding
 import com.novelai.assistant.ui.components.bottomBarContentPadding
-import com.novelai.assistant.ui.theme.NovelColors
+import com.novelai.assistant.ui.creation.CreationSidebarPane
+import com.novelai.assistant.ui.creation.CreationStudioPane
+import com.novelai.assistant.ui.creation.CreationViewModel
 import dev.chrisbanes.haze.HazeState
+
+private enum class AssistantTopTab(val label: String) {
+    COMPANION("伴读问答"),
+    CREATION("从零创作")
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AssistantScreen(
     bookIdArg: String = "",
     quoteArg: String = "",
+    onOpenReader: (bookId: String) -> Unit = {},
+    onOpenContinuation: (bookId: String, chapterId: String) -> Unit = { _, _ -> },
     viewModel: AssistantViewModel = hiltViewModel(),
+    creationViewModel: CreationViewModel = hiltViewModel(),
     hazeState: HazeState? = null
 ) {
     val adaptive = LocalAdaptiveMetrics.current
@@ -101,10 +112,14 @@ fun AssistantScreen(
 
     var input by remember { mutableStateOf("") }
     var confirmClearChat by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableStateOf(AssistantTopTab.COMPANION) }
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
 
     LaunchedEffect(bookIdArg, quoteArg) {
+        if (bookIdArg.isNotBlank() || quoteArg.isNotBlank()) {
+            activeTab = AssistantTopTab.COMPANION
+        }
         if (bookIdArg.isNotBlank()) viewModel.selectBook(bookIdArg)
         if (quoteArg.isNotBlank()) viewModel.setPendingQuote(quoteArg)
     }
@@ -142,143 +157,194 @@ fun AssistantScreen(
                     ),
                 horizontalArrangement = Arrangement.spacedBy(adaptive.paneSpacing)
             ) {
-                // 左侧玻璃侧栏（280.dp–320.dp）：书架选书卡片 + 防剧透开关 + 快捷提问胶囊
-                AssistantSidebarPane(
-                    books = books,
-                    currentBookId = currentBookId,
-                    spoilerFree = spoilerFree,
-                    canClearChat = chatRecords.isNotEmpty(),
-                    hazeState = resolvedHazeState,
-                    bottomPadding = bottomBarContentPadding(12.dp),
-                    onSelectBook = { bookId ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.selectBook(bookId)
-                    },
-                    onToggleSpoilerFree = { viewModel.toggleSpoilerFree() },
-                    onQuickPrompt = { prompt -> viewModel.send(prompt) },
-                    onRequestClearChat = { confirmClearChat = true },
-                    modifier = Modifier
-                        .width(304.dp)
-                        .fillMaxHeight()
-                )
+                if (activeTab == AssistantTopTab.COMPANION) {
+                    // 左侧玻璃侧栏（280.dp–320.dp）：顶部模式切换 + 书架选书卡片 + 防剧透开关 + 快捷提问胶囊
+                    AssistantSidebarPane(
+                        books = books,
+                        currentBookId = currentBookId,
+                        spoilerFree = spoilerFree,
+                        canClearChat = chatRecords.isNotEmpty(),
+                        hazeState = resolvedHazeState,
+                        bottomPadding = bottomBarContentPadding(12.dp),
+                        modeSwitchHeader = {
+                            SegmentedControl(
+                                options = AssistantTopTab.entries,
+                                selected = activeTab,
+                                labelOf = { it.label },
+                                onSelect = { activeTab = it }
+                            )
+                        },
+                        onSelectBook = { bookId ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.selectBook(bookId)
+                        },
+                        onToggleSpoilerFree = { viewModel.toggleSpoilerFree() },
+                        onQuickPrompt = { prompt -> viewModel.send(prompt) },
+                        onRequestClearChat = { confirmClearChat = true },
+                        modifier = Modifier
+                            .width(304.dp)
+                            .fillMaxHeight()
+                    )
 
-                // 右侧主对话流（居中限宽 780.dp，气泡最宽 520.dp + 底部悬浮输入胶囊）
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    AdaptiveCenteredContainer(
-                        maxWidth = 780.dp,
-                        modifier = Modifier.fillMaxSize()
+                    // 右侧主对话流（居中限宽 780.dp，气泡最宽 520.dp + 底部悬浮输入胶囊）
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
                     ) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            // 精简上下文顶部玻璃条
-                            LiquidGlassBox(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp),
-                                state = resolvedHazeState,
-                                cornerRadius = 20.dp,
-                                widgetSize = GlassWidgetSize.SMALL,
-                                sceneType = GlassSceneType.GENERAL,
-                                interactive = false,
-                                skipRenderLayer = true,
-                                shadowElevation = 4.dp
-                            ) {
-                                Row(
+                        AdaptiveCenteredContainer(
+                            maxWidth = 780.dp,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // 精简上下文顶部玻璃条
+                                LiquidGlassBox(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(bottom = 8.dp),
+                                    state = resolvedHazeState,
+                                    cornerRadius = 20.dp,
+                                    widgetSize = GlassWidgetSize.SMALL,
+                                    sceneType = GlassSceneType.GENERAL,
+                                    interactive = false,
+                                    skipRenderLayer = true,
+                                    shadowElevation = 4.dp
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.MenuBook,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.MenuBook,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = currentBook?.title ?: "未选择书籍",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = currentChapter?.title?.let { "当前章节：$it" }
+                                                    ?: if (spoilerFree) "不剧透伴读 · 仅检索已读章节" else "全书回忆 · 检索全书内容",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (chatRecords.isNotEmpty()) {
+                                            GlassCircleButton(
+                                                icon = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "清空聊天记录",
+                                                onClick = { confirmClearChat = true },
+                                                size = 36.dp,
+                                                state = resolvedHazeState
+                                            )
+                                        }
+                                    }
+                                }
+
+                                PendingQuoteSection(
+                                    pendingQuote = pendingQuote,
+                                    hazeState = resolvedHazeState,
+                                    horizontalPadding = 0.dp,
+                                    onClearQuote = { viewModel.clearQuote() },
+                                    onAction = { action ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.sendAction(action)
+                                    }
+                                )
+
+                                CompanionMessageList(
+                                    bookId = currentBookId,
+                                    chatRecords = chatRecords,
+                                    streamingText = streamingText,
+                                    generating = generating,
+                                    retrievedHint = retrievedHint,
+                                    listState = listState,
+                                    horizontalPadding = 4.dp,
+                                    maxBubbleWidth = 520.dp,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    AssistantEmptyPlaceholder(
+                                        hasBook = currentBookId.isNotBlank(),
+                                        onQuickPrompt = { viewModel.send(it) }
                                     )
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = currentBook?.title ?: "未选择书籍",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = currentChapter?.title?.let { "当前章节：$it" }
-                                                ?: if (spoilerFree) "不剧透伴读 · 仅检索已读章节" else "全书回忆 · 检索全书内容",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (chatRecords.isNotEmpty()) {
-                                        GlassCircleButton(
-                                            icon = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "清空聊天记录",
-                                            onClick = { confirmClearChat = true },
-                                            size = 36.dp,
-                                            state = resolvedHazeState
-                                        )
-                                    }
                                 }
-                            }
 
-                            PendingQuoteSection(
-                                pendingQuote = pendingQuote,
-                                hazeState = resolvedHazeState,
-                                horizontalPadding = 0.dp,
-                                onClearQuote = { viewModel.clearQuote() },
-                                onAction = { action ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.sendAction(action)
+                                error?.let {
+                                    Text(
+                                        text = it,
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
                                 }
+
+                                GlassChatInputCapsule(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    placeholder = if (generating) "AI 正在思考与回答中…" else "问问这本书…",
+                                    generating = generating,
+                                    canSend = input.isNotBlank() || pendingQuote != null,
+                                    onSend = {
+                                        viewModel.send(input)
+                                        input = ""
+                                    },
+                                    onStop = { viewModel.stopGenerating() },
+                                    hazeState = resolvedHazeState,
+                                    modifier = Modifier.padding(bottom = inputBottomPadding)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    CreationSidebarPane(
+                        viewModel = creationViewModel,
+                        hazeState = resolvedHazeState,
+                        bottomPadding = bottomBarContentPadding(12.dp),
+                        modeSwitchHeader = {
+                            SegmentedControl(
+                                options = AssistantTopTab.entries,
+                                selected = activeTab,
+                                labelOf = { it.label },
+                                onSelect = { activeTab = it }
                             )
+                        },
+                        onOpenReader = onOpenReader,
+                        onOpenContinuation = onOpenContinuation,
+                        modifier = Modifier
+                            .width(304.dp)
+                            .fillMaxHeight()
+                    )
 
-                            CompanionMessageList(
-                                bookId = currentBookId,
-                                chatRecords = chatRecords,
-                                streamingText = streamingText,
-                                generating = generating,
-                                retrievedHint = retrievedHint,
-                                listState = listState,
-                                horizontalPadding = 4.dp,
-                                maxBubbleWidth = 520.dp,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                AssistantEmptyPlaceholder(
-                                    hasBook = currentBookId.isNotBlank(),
-                                    onQuickPrompt = { viewModel.send(it) }
-                                )
-                            }
-
-                            error?.let {
-                                Text(
-                                    text = it,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-
-                            GlassChatInputCapsule(
-                                value = input,
-                                onValueChange = { input = it },
-                                placeholder = if (generating) "AI 正在思考与回答中…" else "问问这本书…",
-                                generating = generating,
-                                canSend = input.isNotBlank() || pendingQuote != null,
-                                onSend = {
-                                    viewModel.send(input)
-                                    input = ""
-                                },
-                                onStop = { viewModel.stopGenerating() },
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        AdaptiveCenteredContainer(
+                            maxWidth = 780.dp,
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            CreationStudioPane(
+                                viewModel = creationViewModel,
+                                twoPane = true,
+                                horizontalPadding = 0.dp,
+                                inputBottomPadding = inputBottomPadding,
                                 hazeState = resolvedHazeState,
-                                modifier = Modifier.padding(bottom = inputBottomPadding)
+                                onOpenReader = onOpenReader,
+                                onOpenContinuation = onOpenContinuation,
+                                modifier = Modifier.fillMaxSize()
                             )
                         }
                     }
@@ -294,9 +360,13 @@ fun AssistantScreen(
             ) {
                 LargeTitleHeader(
                     title = "AI 助手",
-                    subtitle = "伴读 · 划线即问 · 全书回忆",
+                    subtitle = if (activeTab == AssistantTopTab.COMPANION) {
+                        "伴读 · 划线即问 · 全书回忆"
+                    } else {
+                        "从零创作 · 讨论大纲 · 自由开书"
+                    },
                     actions = {
-                        if (chatRecords.isNotEmpty()) {
+                        if (activeTab == AssistantTopTab.COMPANION && chatRecords.isNotEmpty()) {
                             IconButton(onClick = { confirmClearChat = true }) {
                                 Icon(
                                     Icons.Rounded.DeleteOutline,
@@ -308,90 +378,113 @@ fun AssistantScreen(
                     }
                 )
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = adaptive.horizontalPadding)
-                ) {
-                    items(books, key = { it.id }) { book ->
-                        FilterChip(
-                            selected = book.id == currentBookId,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.selectBook(book.id)
-                            },
-                            label = {
-                                Text(
-                                    book.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 140.dp)
-                                )
-                            }
-                        )
-                    }
-                    item {
-                        SpoilerFreeChip(
-                            spoilerFree = spoilerFree,
-                            onToggle = { viewModel.toggleSpoilerFree() }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                PendingQuoteSection(
-                    pendingQuote = pendingQuote,
-                    hazeState = resolvedHazeState,
-                    horizontalPadding = adaptive.horizontalPadding,
-                    onClearQuote = { viewModel.clearQuote() },
-                    onAction = { action ->
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        viewModel.sendAction(action)
-                    }
-                )
-
-                CompanionMessageList(
-                    bookId = currentBookId,
-                    chatRecords = chatRecords,
-                    streamingText = streamingText,
-                    generating = generating,
-                    retrievedHint = retrievedHint,
-                    listState = listState,
-                    horizontalPadding = adaptive.horizontalPadding,
-                    maxBubbleWidth = 330.dp,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    AssistantEmptyPlaceholder(
-                        hasBook = currentBookId.isNotBlank(),
-                        onQuickPrompt = { viewModel.send(it) }
-                    )
-                }
-
-                error?.let {
-                    Text(
-                        it,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = adaptive.horizontalPadding, vertical = 4.dp)
-                    )
-                }
-
-                GlassChatInputCapsule(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = if (generating) "AI 正在思考与回答中…" else "问问这本书…",
-                    generating = generating,
-                    canSend = input.isNotBlank() || pendingQuote != null,
-                    onSend = {
-                        viewModel.send(input)
-                        input = ""
-                    },
-                    onStop = { viewModel.stopGenerating() },
-                    hazeState = resolvedHazeState,
+                SegmentedControl(
+                    options = AssistantTopTab.entries,
+                    selected = activeTab,
+                    labelOf = { it.label },
+                    onSelect = { activeTab = it },
                     modifier = Modifier
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = inputBottomPadding + 4.dp)
+                        .padding(horizontal = adaptive.horizontalPadding)
+                        .padding(bottom = 8.dp)
                 )
+
+                if (activeTab == AssistantTopTab.COMPANION) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = adaptive.horizontalPadding)
+                    ) {
+                        items(books, key = { it.id }) { book ->
+                            FilterChip(
+                                selected = book.id == currentBookId,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.selectBook(book.id)
+                                },
+                                label = {
+                                    Text(
+                                        book.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 140.dp)
+                                    )
+                                }
+                            )
+                        }
+                        item {
+                            SpoilerFreeChip(
+                                spoilerFree = spoilerFree,
+                                onToggle = { viewModel.toggleSpoilerFree() }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    PendingQuoteSection(
+                        pendingQuote = pendingQuote,
+                        hazeState = resolvedHazeState,
+                        horizontalPadding = adaptive.horizontalPadding,
+                        onClearQuote = { viewModel.clearQuote() },
+                        onAction = { action ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.sendAction(action)
+                        }
+                    )
+
+                    CompanionMessageList(
+                        bookId = currentBookId,
+                        chatRecords = chatRecords,
+                        streamingText = streamingText,
+                        generating = generating,
+                        retrievedHint = retrievedHint,
+                        listState = listState,
+                        horizontalPadding = adaptive.horizontalPadding,
+                        maxBubbleWidth = 330.dp,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        AssistantEmptyPlaceholder(
+                            hasBook = currentBookId.isNotBlank(),
+                            onQuickPrompt = { viewModel.send(it) }
+                        )
+                    }
+
+                    error?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = adaptive.horizontalPadding, vertical = 4.dp)
+                        )
+                    }
+
+                    GlassChatInputCapsule(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = if (generating) "AI 正在思考与回答中…" else "问问这本书…",
+                        generating = generating,
+                        canSend = input.isNotBlank() || pendingQuote != null,
+                        onSend = {
+                            viewModel.send(input)
+                            input = ""
+                        },
+                        onStop = { viewModel.stopGenerating() },
+                        hazeState = resolvedHazeState,
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = inputBottomPadding + 4.dp)
+                    )
+                } else {
+                    CreationStudioPane(
+                        viewModel = creationViewModel,
+                        twoPane = false,
+                        horizontalPadding = adaptive.horizontalPadding,
+                        inputBottomPadding = inputBottomPadding + 4.dp,
+                        hazeState = resolvedHazeState,
+                        onOpenReader = onOpenReader,
+                        onOpenContinuation = onOpenContinuation,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -416,6 +509,7 @@ private fun AssistantSidebarPane(
     canClearChat: Boolean,
     hazeState: HazeState?,
     bottomPadding: androidx.compose.ui.unit.Dp,
+    modeSwitchHeader: @Composable () -> Unit,
     onSelectBook: (String) -> Unit,
     onToggleSpoilerFree: () -> Unit,
     onQuickPrompt: (String) -> Unit,
@@ -428,6 +522,8 @@ private fun AssistantSidebarPane(
         modifier = modifier.padding(bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        modeSwitchHeader()
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -562,7 +658,7 @@ private fun AssistantSidebarPane(
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) {
-                                    if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+                                    MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 },

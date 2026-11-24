@@ -1,0 +1,24 @@
+services:
+  boluomi-sync:
+    image: boluomi-sync:1.0.3
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    mem_limit: 128m
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - sync-data:/sync-data
+    networks:
+      - gateway
+
+volumes:
+  sync-data:
+
+networks:
+  gateway:
+    name: gemini-gateway_default
+    external: true

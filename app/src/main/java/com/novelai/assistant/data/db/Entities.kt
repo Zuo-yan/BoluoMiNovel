@@ -5,7 +5,26 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 enum class BookSourceType {
-    LOCAL_TXT, LOCAL_MD, LOCAL_EPUB, FANQIE, BOLUOBAO
+    LOCAL_TXT, LOCAL_MD, LOCAL_EPUB, FANQIE, BOLUOBAO, AI_ORIGINAL
+}
+
+enum class CreationMode {
+    CO_CREATE,   // 共创讨论
+    AI_PROPOSAL, // AI 提案
+    FREE_THEME   // 主题直写 / 自由发挥
+}
+
+enum class ReferenceSourceType {
+    LOCAL_FILE,  // 本地文件（TXT / MD / EPUB 等）
+    MANUAL_NOTE, // 粘贴 / 手写设定笔记
+    BOOK_EXCERPT // 引用书架已有书籍片段
+}
+
+enum class ReferenceRole(val label: String) {
+    WORLD_BUILDING("世界观设定"),
+    CHARACTER("人物小传"),
+    STYLE_SAMPLE("文风范例"),
+    PLOT_MATERIAL("参考资料")
 }
 
 enum class ChapterOriginType {
@@ -27,7 +46,8 @@ data class BookEntity(
     val category: String = "默认",
     val createdAt: Long = System.currentTimeMillis(),
     val lastReadAt: Long = 0L,
-    @androidx.room.ColumnInfo(defaultValue = "1") val inBookshelf: Boolean = true
+    @androidx.room.ColumnInfo(defaultValue = "1") val inBookshelf: Boolean = true,
+    @androidx.room.ColumnInfo(defaultValue = "NULL") val bookshelfAddedAt: Long? = null
 )
 
 @Entity(tableName = "chapters")
@@ -153,5 +173,57 @@ data class BookmarkEntity(
     val charOffset: Int = 0,
     val scrollOffset: Int = 0,
     val excerpt: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "creation_projects")
+data class CreationProjectEntity(
+    @PrimaryKey val id: String,
+    val title: String = "",
+    val themePrompt: String = "",
+    val genreTags: String = "",
+    val mode: CreationMode = CreationMode.CO_CREATE,
+    val masterOutline: String = "",
+    val upcomingPlan: String = "",
+    val firstChapterTitle: String = "",
+    val firstChapterDraft: String = "",
+    val lengthModeId: String = "standard_chapter",
+    val linkedBookId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "creation_messages",
+    indices = [Index(value = ["projectId", "timestamp"])]
+)
+data class CreationMessageEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val role: String, // "user" | "assistant"
+    val content: String,
+    val quickOptionsJson: String = "[]",
+    val proposalsJson: String = "[]",
+    val proposedTitle: String? = null,
+    val proposedMasterOutline: String? = null,
+    val proposedUpcomingPlan: String? = null,
+    val modelUsed: String? = null,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "creation_references",
+    indices = [Index(value = ["projectId", "createdAt"])]
+)
+data class CreationReferenceEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val name: String,
+    val sourceType: ReferenceSourceType,
+    val role: ReferenceRole = ReferenceRole.PLOT_MATERIAL,
+    val content: String,
+    val charCount: Int,
+    val enabled: Boolean = true,
+    val sourceBookId: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

@@ -72,7 +72,7 @@ internal fun BookActionSheet(
     } else {
         NovelColors.GlassOnLightText.copy(alpha = 0.65f)
     }
-    val accent = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
 
     AdaptiveGlassSheet(
         onDismissRequest = onDismiss,
@@ -195,7 +195,7 @@ internal fun MoveToCategorySheet(
     } else {
         NovelColors.GlassOnLightText.copy(alpha = 0.65f)
     }
-    val accent = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accent = MaterialTheme.colorScheme.primary
     val targets = categories.filter { it != "全部" }
 
     AdaptiveGlassSheet(

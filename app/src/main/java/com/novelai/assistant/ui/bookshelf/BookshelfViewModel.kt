@@ -5,6 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.importer.BookImportManager
+import com.novelai.assistant.data.prefs.BookshelfPreferences
+import com.novelai.assistant.data.prefs.BookshelfSort
+import com.novelai.assistant.data.prefs.BookshelfSortState
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.repository.BookRepository
 import com.novelai.assistant.data.repository.CategoryRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -16,14 +20,76 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.text.Collator
+import java.util.Locale
 import javax.inject.Inject
 
 enum class ShelfViewMode { GRID, LIST }
 
+internal fun sortLocalBooks(
+    books: List<BookEntity>,
+    sort: BookshelfSort,
+    direction: SortDirection = sort.defaultDirection
+): List<BookEntity> {
+    if (books.size <= 1) return books
+    val collator = Collator.getInstance(Locale.CHINA)
+    val asc = direction == SortDirection.ASC
+    return when (sort) {
+        BookshelfSort.RECENTLY_READ -> {
+            val read = books.filter { it.lastReadAt > 0L }
+            val unread = books.filter { it.lastReadAt <= 0L }
+            val sortedRead = if (asc) {
+                read.sortedWith(compareBy<BookEntity> { it.lastReadAt }.thenBy { it.createdAt })
+            } else {
+                read.sortedWith(compareByDescending<BookEntity> { it.lastReadAt }.thenByDescending { it.createdAt })
+            }
+            sortedRead + unread
+        }
+        BookshelfSort.DATE_ADDED -> {
+            if (asc) {
+                books.sortedBy { it.bookshelfAddedAt ?: it.createdAt }
+            } else {
+                books.sortedByDescending { it.bookshelfAddedAt ?: it.createdAt }
+            }
+        }
+        BookshelfSort.TITLE -> {
+            books.sortedWith { a, b ->
+                val cmp = collator.compare(a.title, b.title)
+                if (asc) cmp else -cmp
+            }
+        }
+        BookshelfSort.AUTHOR -> {
+            val withAuthor = books.filter { it.author.isNotBlank() }
+            val noAuthor = books.filter { it.author.isBlank() }
+            val sorted = withAuthor.sortedWith { a, b ->
+                val cmp = collator.compare(a.author, b.author)
+                val finalCmp = if (cmp != 0) cmp else collator.compare(a.title, b.title)
+                if (asc) finalCmp else -finalCmp
+            }
+            sorted + noAuthor
+        }
+        BookshelfSort.PROGRESS -> {
+            if (asc) {
+                books.sortedWith(compareBy<BookEntity> { it.readingProgressPercent }.thenBy { it.title })
+            } else {
+                books.sortedWith(compareByDescending<BookEntity> { it.readingProgressPercent }.thenBy { it.title })
+            }
+        }
+        BookshelfSort.CHAPTER_COUNT -> {
+            if (asc) {
+                books.sortedWith(compareBy<BookEntity> { it.totalChapters }.thenBy { it.title })
+            } else {
+                books.sortedWith(compareByDescending<BookEntity> { it.totalChapters }.thenBy { it.title })
+            }
+        }
+    }
+}
+
 @HiltViewModel
 class BookshelfViewModel @Inject constructor(
     private val bookRepository: BookRepository,
-    private val categoryRepository: CategoryRepository
+    private val categoryRepository: CategoryRepository,
+    private val preferences: BookshelfPreferences
 ) : ViewModel() {
 
     private val selectedCategory = MutableStateFlow("全部")
@@ -38,10 +104,13 @@ class BookshelfViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), listOf("全部"))
 
     val currentCategory: StateFlow<String> = selectedCategory.asStateFlow()
+    val sortState: StateFlow<BookshelfSortState> = preferences.localSortState
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BookshelfSortState())
 
     val books: StateFlow<List<BookEntity>> =
-        combine(allBooks, selectedCategory) { list, cat ->
-            if (cat == "全部") list else list.filter { it.category == cat }
+        combine(allBooks, selectedCategory, sortState) { list, cat, order ->
+            val categoryBooks = if (cat == "全部") list else list.filter { it.category == cat }
+            sortLocalBooks(categoryBooks, order.sort, order.direction)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _importMessage = MutableStateFlow<String?>(null)
@@ -51,6 +120,14 @@ class BookshelfViewModel @Inject constructor(
     val importing: StateFlow<Boolean> = _importing.asStateFlow()
 
     fun setViewMode(mode: ShelfViewMode) { viewModeInternal.value = mode }
+
+    fun setSort(sort: BookshelfSort) {
+        viewModelScope.launch { preferences.setLocalSort(sort) }
+    }
+
+    fun toggleSortDirection() {
+        viewModelScope.launch { preferences.toggleLocalSortDirection() }
+    }
 
     fun selectCategory(name: String) { selectedCategory.value = name }
 

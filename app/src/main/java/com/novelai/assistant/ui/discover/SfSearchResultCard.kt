@@ -47,7 +47,7 @@ fun SfSearchResultCard(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val titleColor = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentColor = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.primary
     val tagBg = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)
     val tagBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
 

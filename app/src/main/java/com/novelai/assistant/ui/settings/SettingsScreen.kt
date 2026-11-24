@@ -41,10 +41,12 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cached
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
@@ -85,17 +87,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.BuildConfig
+import com.novelai.assistant.data.prefs.AppAccentColor
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.repository.ApiProviderConfig
 import com.novelai.assistant.data.repository.ModelRoute
 import com.novelai.assistant.data.repository.TaskScene
 import com.novelai.assistant.data.repository.TokenUsage
 import com.novelai.assistant.data.tts.BatteryOptimizationHelper
+import com.novelai.assistant.ui.cloud.SettingsCloudAccountHeader
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassFilterPill
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.HonorGlassDiagnostics
 import com.novelai.assistant.ui.components.LargeTitleHeader
@@ -110,6 +115,7 @@ import com.novelai.assistant.ui.theme.NovelColors
 fun SettingsScreen(
     onEditProvider: (String) -> Unit,
     onOpenTaskRouting: () -> Unit = {},
+    onOpenCloudAccount: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val adaptive = LocalAdaptiveMetrics.current
@@ -123,6 +129,7 @@ fun SettingsScreen(
     val ttsTestState by viewModel.ttsTestState.collectAsStateWithLifecycle()
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val appTheme by viewModel.appThemeMode.collectAsStateWithLifecycle()
+    val appAccentColor by viewModel.appAccentColor.collectAsStateWithLifecycle()
     val routeModels by viewModel.routeModels.collectAsStateWithLifecycle()
     val loadingRouteModels by viewModel.loadingRouteModels.collectAsStateWithLifecycle()
     val routeModelError by viewModel.routeModelError.collectAsStateWithLifecycle()
@@ -196,6 +203,7 @@ fun SettingsScreen(
                             ttsRoute = ttsRoute,
                             usage = usage,
                             appTheme = appTheme,
+                            appAccentColor = appAccentColor,
                             isIgnoringBattery = isIgnoringBattery,
                             selectedProviderId = selectedProviderId,
                             taskRoutingSelected = showTaskRoutingInline,
@@ -203,8 +211,10 @@ fun SettingsScreen(
                             onToggleEnabled = { cfg, enabled -> viewModel.toggleEnabled(cfg, enabled) },
                             onSetDefaultProvider = { cfg -> viewModel.setDefaultProvider(cfg) },
                             onOpenTaskRouting = openTaskRouting,
+                            onOpenCloudAccount = onOpenCloudAccount,
                             onRequestResetUsage = { confirmResetUsage = true },
                             onSetAppTheme = { mode -> viewModel.setAppTheme(mode) },
+                            onSetAppAccentColor = { color -> viewModel.setAppAccentColor(color) },
                             onRequestBatteryWhitelist = {
                                 BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(screenContext)
                             },
@@ -276,6 +286,7 @@ fun SettingsScreen(
                         ttsRoute = ttsRoute,
                         usage = usage,
                         appTheme = appTheme,
+                        appAccentColor = appAccentColor,
                         isIgnoringBattery = isIgnoringBattery,
                         selectedProviderId = null,
                         taskRoutingSelected = false,
@@ -283,8 +294,10 @@ fun SettingsScreen(
                         onToggleEnabled = { cfg, enabled -> viewModel.toggleEnabled(cfg, enabled) },
                         onSetDefaultProvider = { cfg -> viewModel.setDefaultProvider(cfg) },
                         onOpenTaskRouting = openTaskRouting,
+                        onOpenCloudAccount = onOpenCloudAccount,
                         onRequestResetUsage = { confirmResetUsage = true },
                         onSetAppTheme = { mode -> viewModel.setAppTheme(mode) },
+                        onSetAppAccentColor = { color -> viewModel.setAppAccentColor(color) },
                         onRequestBatteryWhitelist = {
                             BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(screenContext)
                         },
@@ -389,6 +402,7 @@ private fun SettingsListPane(
     ttsRoute: ModelRoute,
     usage: TokenUsage,
     appTheme: AppThemeMode,
+    appAccentColor: AppAccentColor,
     isIgnoringBattery: Boolean,
     selectedProviderId: String?,
     taskRoutingSelected: Boolean,
@@ -396,325 +410,427 @@ private fun SettingsListPane(
     onToggleEnabled: (ApiProviderConfig, Boolean) -> Unit,
     onSetDefaultProvider: (ApiProviderConfig) -> Unit,
     onOpenTaskRouting: () -> Unit,
+    onOpenCloudAccount: () -> Unit,
     onRequestResetUsage: () -> Unit,
     onSetAppTheme: (AppThemeMode) -> Unit,
+    onSetAppAccentColor: (AppAccentColor) -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
     contentPadding: PaddingValues
 ) {
     val haptics = LocalHapticFeedback.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        LargeTitleHeader(
-            title = "设置",
-            subtitle = "BYOK 模式 · 密钥仅存本地加密空间",
-            horizontalPadding = 0.dp
-        )
-
-        GlassSectionCard(
-            title = "模型与 API",
-            footer = "支持 Chat Completions、Responses、Anthropic Messages 与 Gemini；密钥经 Android Keystore 加密存储"
+    GlassScrollContainerScope {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            providers.forEach { config ->
-                val isDefault = continuationRoute.providerId == config.id && companionRoute.providerId == config.id
-                val isSelected = selectedProviderId == config.id
-                val rowBg = if (isSelected) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
-                } else {
-                    Color.Transparent
-                }
-                val rowModifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(rowBg)
-                    .then(
-                        if (isSelected) {
-                            Modifier.border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    )
-
-                SettingRow(
-                    title = config.providerName,
-                    subtitle = "${config.selectedModel.ifBlank { "未选模型" }} · ${config.baseUrl}",
-                    icon = Icons.Rounded.Key,
-                    tint = if (isSelected) MaterialTheme.colorScheme.primary else NovelColors.Indigo,
-                    modifier = rowModifier,
-                    onClick = { onSelectProvider(config.id) },
-                    trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (isDefault) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.padding(end = 6.dp)
-                                ) {
-                                    Text(
-                                        "默认",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            } else if (config.isEnabled) {
-                                TextButton(
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSetDefaultProvider(config)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                                ) {
-                                    Text("设为默认", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Switch(
-                                checked = config.isEnabled,
-                                onCheckedChange = { onToggleEnabled(config, it) }
-                            )
-                        }
-                    }
-                )
-            }
-            val addSelected = selectedProviderId == "new"
-            SettingRow(
-                title = "添加提供商",
-                subtitle = "九家厂商预设 · 自定义 / 本地服务",
-                icon = Icons.Rounded.Add,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(
-                        if (addSelected) MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
-                        else Color.Transparent
-                    ),
-                onClick = { onSelectProvider("new") },
-                trailing = {
-                    Icon(
-                        Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            LargeTitleHeader(
+                title = "设置",
+                horizontalPadding = 0.dp
             )
-        }
 
-        GlassSectionCard(
-            title = "模型分流",
-            footer = "独立管理「大纲」「续写」「伴读」「向量重排」与「AI 语音合成」五项场景模型"
-        ) {
-            val outlineProvider = providers.firstOrNull { it.id == outlineRoute.providerId && it.isEnabled }
-            val contProvider = providers.firstOrNull { it.id == continuationRoute.providerId }
-            val embProvider = providers.firstOrNull { it.id == embeddingRoute.providerId && it.isEnabled }
-            val ttsProvider = providers.firstOrNull { it.id == ttsRoute.providerId && it.isEnabled }
+            SettingsCloudAccountHeader(onOpenCloudAccount)
 
-            val activeBadges = buildList {
-                val mainModel = continuationRoute.model.ifBlank { contProvider?.selectedModel.orEmpty() }
-                if (mainModel.isNotBlank()) add("主模型 $mainModel")
-                if (outlineProvider != null) add("大纲独立")
-                if (embProvider != null && embeddingRoute.model.isNotBlank()) add("向量已启")
-                if (ttsProvider != null && ttsRoute.model.isNotBlank()) add("AI 语音已启")
-            }
-            val summaryText = if (activeBadges.isEmpty()) {
-                "为大纲、续写、伴读、向量与听书语音分配专用模型"
-            } else {
-                activeBadges.joinToString(" · ")
-            }
-            val routingRowBg = if (taskRoutingSelected) {
-                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
-            } else {
-                Color.Transparent
-            }
-            SettingRow(
-                title = "AI 模型任务分流",
-                subtitle = summaryText,
-                icon = Icons.Rounded.Tune,
-                tint = if (taskRoutingSelected) MaterialTheme.colorScheme.primary else NovelColors.Indigo,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(routingRowBg)
-                    .then(
-                        if (taskRoutingSelected) {
-                            Modifier.border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
-                        } else {
-                            Modifier
-                        }
-                    ),
-                onClick = onOpenTaskRouting,
-                trailing = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "5 项",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+            GlassSectionCard(
+                title = "模型与 API",
+                footer = "支持 Chat Completions、Responses、Anthropic Messages 与 Gemini；密钥经 Android Keystore 加密存储"
+            ) {
+                providers.forEach { config ->
+                    val isDefault = continuationRoute.providerId == config.id && companionRoute.providerId == config.id
+                    val isSelected = selectedProviderId == config.id
+                    val rowBg = if (isSelected) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
+                    } else {
+                        Color.Transparent
+                    }
+                    val rowModifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(rowBg)
+                        .then(
+                            if (isSelected) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                            } else {
+                                Modifier
+                            }
                         )
-                        Spacer(Modifier.width(4.dp))
+
+                    SettingRow(
+                        title = config.providerName,
+                        subtitle = "${config.selectedModel.ifBlank { "未选模型" }} · ${config.baseUrl}",
+                        icon = Icons.Rounded.Key,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = rowModifier,
+                        onClick = { onSelectProvider(config.id) },
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isDefault) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    ) {
+                                        Text(
+                                            "默认",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (config.isEnabled) {
+                                    TextButton(
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSetDefaultProvider(config)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("设为默认", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Switch(
+                                    checked = config.isEnabled,
+                                    onCheckedChange = { onToggleEnabled(config, it) }
+                                )
+                            }
+                        }
+                    )
+                }
+                val addSelected = selectedProviderId == "new"
+                SettingRow(
+                    title = "添加提供商",
+                    subtitle = "九家厂商预设 · 自定义 / 本地服务",
+                    icon = Icons.Rounded.Add,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (addSelected) MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
+                            else Color.Transparent
+                        ),
+                    onClick = { onSelectProvider("new") },
+                    trailing = {
                         Icon(
                             Icons.Rounded.ChevronRight,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-            )
-        }
+                )
+            }
 
-        GlassSectionCard(title = "外观") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            GlassSectionCard(
+                title = "模型分流",
+                footer = "独立管理「大纲」「续写」「伴读」「向量重排」与「AI 语音合成」五项场景模型"
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                val outlineProvider = providers.firstOrNull { it.id == outlineRoute.providerId && it.isEnabled }
+                val contProvider = providers.firstOrNull { it.id == continuationRoute.providerId }
+                val embProvider = providers.firstOrNull { it.id == embeddingRoute.providerId && it.isEnabled }
+                val ttsProvider = providers.firstOrNull { it.id == ttsRoute.providerId && it.isEnabled }
+
+                val activeBadges = buildList {
+                    val mainModel = continuationRoute.model.ifBlank { contProvider?.selectedModel.orEmpty() }
+                    if (mainModel.isNotBlank()) add("主模型 $mainModel")
+                    if (outlineProvider != null) add("大纲独立")
+                    if (embProvider != null && embeddingRoute.model.isNotBlank()) add("向量已启")
+                    if (ttsProvider != null && ttsRoute.model.isNotBlank()) add("AI 语音已启")
+                }
+                val summaryText = if (activeBadges.isEmpty()) {
+                    "为大纲、续写、伴读、向量与听书语音分配专用模型"
+                } else {
+                    activeBadges.joinToString(" · ")
+                }
+                val routingRowBg = if (taskRoutingSelected) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.12f)
+                } else {
+                    Color.Transparent
+                }
+                SettingRow(
+                    title = "AI 模型任务分流",
+                    subtitle = summaryText,
+                    icon = Icons.Rounded.Tune,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(routingRowBg)
+                        .then(
+                            if (taskRoutingSelected) {
+                                Modifier.border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
+                    onClick = onOpenTaskRouting,
+                    trailing = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "5 项",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                )
+            }
+
+            GlassSectionCard(title = "外观") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            Icons.Rounded.ColorLens,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(17.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.ColorLens,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("主题模式", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                            Text("深色与浅色外观将与阅读器黑白底色双向同步", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassFilterPill(
+                            label = "跟随系统",
+                            selected = appTheme == AppThemeMode.FOLLOW_SYSTEM,
+                            onClick = { onSetAppTheme(AppThemeMode.FOLLOW_SYSTEM) }
+                        )
+                        GlassFilterPill(
+                            label = "浅色",
+                            selected = appTheme == AppThemeMode.LIGHT,
+                            onClick = { onSetAppTheme(AppThemeMode.LIGHT) }
+                        )
+                        GlassFilterPill(
+                            label = "深色",
+                            selected = appTheme == AppThemeMode.DARK,
+                            onClick = { onSetAppTheme(AppThemeMode.DARK) }
                         )
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text("主题模式", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
-                        Text("深色与浅色外观将与阅读器黑白底色双向同步", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    GlassFilterPill(
-                        label = "跟随系统",
-                        selected = appTheme == AppThemeMode.FOLLOW_SYSTEM,
-                        onClick = { onSetAppTheme(AppThemeMode.FOLLOW_SYSTEM) }
-                    )
-                    GlassFilterPill(
-                        label = "浅色",
-                        selected = appTheme == AppThemeMode.LIGHT,
-                        onClick = { onSetAppTheme(AppThemeMode.LIGHT) }
-                    )
-                    GlassFilterPill(
-                        label = "深色",
-                        selected = appTheme == AppThemeMode.DARK,
-                        onClick = { onSetAppTheme(AppThemeMode.DARK) }
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("应用强调色", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                "当前：${appAccentColor.label} · 实时应用于按钮、高亮与图标",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AppAccentColor.entries.forEach { accent ->
+                            val selected = appAccentColor == accent
+                            val swatchColor = Color(accent.swatchHex)
+                            val checkTint = if (swatchColor.luminance() > 0.55f) Color(0xFF1C1C22) else Color.White
+                            Column(
+                                modifier = Modifier
+                                    .width(62.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSetAppAccentColor(accent)
+                                    }
+                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (selected) {
+                                                Modifier
+                                                    .border(2.dp, swatchColor, CircleShape)
+                                                    .padding(4.dp)
+                                            } else {
+                                                Modifier.padding(4.dp)
+                                            }
+                                        )
+                                        .clip(CircleShape)
+                                        .background(swatchColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (selected) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = accent.label,
+                                            tint = checkTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = accent.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        }
 
-        GlassSectionCard(title = "用量统计", footer = "Token 用量为本地累计估算") {
-            SettingRow(
-                title = "累计输入 Token",
-                icon = Icons.Rounded.Cached,
-                trailing = {
-                    Text(
-                        "${usage.promptTokens}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = "累计输出 Token",
-                icon = Icons.Rounded.Cached,
-                trailing = {
-                    Text(
-                        "${usage.completionTokens}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = "清空统计",
-                icon = Icons.Rounded.Delete,
-                tint = MaterialTheme.colorScheme.error,
-                onClick = onRequestResetUsage
-            )
-        }
-
-        GlassSectionCard(
-            title = "系统与后台听书",
-            footer = "部分定制系统在手机熄屏后会强制休眠进程，设置为「无限制」可确保锁屏熄屏听书持续稳定运行"
-        ) {
-            SettingRow(
-                title = "后台持续听书保活",
-                subtitle = if (isIgnoringBattery) "已获取电池无限制白名单，锁屏熄屏不中断"
-                else "当前未开启白名单，熄屏易被系统误杀，点此配置",
-                icon = Icons.Rounded.Cached,
-                onClick = onRequestBatteryWhitelist,
-                trailing = {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isIgnoringBattery) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.errorContainer
-                    ) {
+            GlassSectionCard(title = "用量统计", footer = "Token 用量为本地累计估算") {
+                SettingRow(
+                    title = "累计输入 Token",
+                    icon = Icons.Rounded.Cached,
+                    trailing = {
                         Text(
-                            text = if (isIgnoringBattery) "已就绪" else "去开启",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isIgnoringBattery) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            "${usage.promptTokens}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                }
-            )
-        }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = "累计输出 Token",
+                    icon = Icons.Rounded.Cached,
+                    trailing = {
+                        Text(
+                            "${usage.completionTokens}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = "清空统计",
+                    icon = Icons.Rounded.Delete,
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = onRequestResetUsage
+                )
+            }
 
-        GlassSectionCard(
-            title = "关于",
-            footer = "菠萝蜜小说 v${BuildConfig.VERSION_NAME} · 菠萝包阅读 + AI 伴读续写 · 隐私数据仅存本机"
-        ) {
-            SettingRow(
-                title = "手势提示",
-                subtitle = "阅读页点按中间唤出菜单；长按段落「划线即问」",
-                icon = Icons.Rounded.ColorLens
-            )
-            HorizontalDivider(
-                Modifier.padding(start = 52.dp),
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-            SettingRow(
-                title = "液态玻璃引擎",
-                subtitle = HonorGlassDiagnostics.summary(),
-                icon = Icons.Rounded.AutoAwesome
-            )
+            GlassSectionCard(
+                title = "系统与后台听书",
+                footer = "部分定制系统在手机熄屏后会强制休眠进程，设置为「无限制」可确保锁屏熄屏听书持续稳定运行"
+            ) {
+                SettingRow(
+                    title = "后台持续听书保活",
+                    subtitle = if (isIgnoringBattery) "已获取电池无限制白名单，锁屏熄屏不中断"
+                    else "当前未开启白名单，熄屏易被系统误杀，点此配置",
+                    icon = Icons.Rounded.Cached,
+                    onClick = onRequestBatteryWhitelist,
+                    trailing = {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isIgnoringBattery) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.errorContainer
+                        ) {
+                            Text(
+                                text = if (isIgnoringBattery) "已就绪" else "去开启",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isIgnoringBattery) MaterialTheme.colorScheme.onPrimaryContainer
+                                else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                )
+            }
+
+            GlassSectionCard(
+                title = "关于",
+                footer = "菠萝蜜小说 v${BuildConfig.VERSION_NAME} · 菠萝包阅读 + AI 伴读续写 · 隐私数据仅存本机"
+            ) {
+                SettingRow(
+                    title = "手势提示",
+                    subtitle = "阅读页点按中间唤出菜单；长按段落「划线即问」",
+                    icon = Icons.Rounded.ColorLens
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                SettingRow(
+                    title = "液态玻璃引擎",
+                    subtitle = HonorGlassDiagnostics.summary(),
+                    icon = Icons.Rounded.AutoAwesome
+                )
+            }
         }
     }
 }
@@ -746,213 +862,215 @@ private fun SettingsOverviewDetailPane(
     val embProvider = providers.firstOrNull { it.id == embeddingRoute.providerId && it.isEnabled }
     val ttsProvider = providers.firstOrNull { it.id == ttsRoute.providerId && it.isEnabled }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        // AI 模型配置快捷入口卡
-        GlassSectionCard(
-            title = "模型配置工作台",
-            contentPadding = PaddingValues(20.dp)
+    GlassScrollContainerScope {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = if (providers.isEmpty()) "尚未配置 AI 模型服务" else "已连接 $enabledCount / ${providers.size} 项模型服务",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = activeText
-                )
-                Text(
-                    text = when (appTheme) {
-                        AppThemeMode.DARK -> "当前外观与阅读背景同步为深色模式"
-                        AppThemeMode.LIGHT -> "当前外观与阅读背景同步为浅色模式"
-                        AppThemeMode.FOLLOW_SYSTEM -> "当前外观与阅读背景跟随系统深浅色"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    GlassCapsuleButton(
-                        text = if (providers.isEmpty()) "立即添加模型服务" else "新增模型服务",
-                        onClick = onAddProvider,
-                        filled = true,
-                        icon = Icons.Rounded.Add
-                    )
-                    if (providers.isNotEmpty()) {
-                        GlassCapsuleButton(
-                            text = "编辑首项配置",
-                            onClick = { onSelectProvider(providers.first().id) },
-                            filled = false,
-                            icon = Icons.Rounded.Tune
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "任务分流",
-                        onClick = onOpenTaskRouting,
-                        filled = false,
-                        icon = Icons.Rounded.SwapHoriz
-                    )
-                }
-            }
-        }
-
-        // AI 任务分流状态卡
-        GlassSectionCard(
-            title = "AI 任务分流概览",
-            footer = "大纲策划可单独指派推理更强的高阶模型；正文续写与伴读归档各司其职，点击右侧即时切换",
-            contentPadding = PaddingValues(18.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(TaskScene.OUTLINE.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = if (outlineProvider != null) {
-                                "${outlineProvider.providerName} · ${outlineRoute.model.ifBlank { outlineProvider.selectedModel }}"
-                            } else {
-                                "跟随续写（${contProvider?.providerName ?: "未指派服务"} · ${continuationRoute.model.ifBlank { contProvider?.selectedModel ?: "未选模型" }}）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "配置模型",
-                        onClick = { onConfigureRoute(TaskScene.OUTLINE) },
-                        filled = false
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("AI 续写与创作", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = "${contProvider?.providerName ?: "未指派服务"} · ${continuationRoute.model.ifBlank { contProvider?.selectedModel ?: "未选模型" }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "配置模型",
-                        onClick = { onConfigureRoute(TaskScene.CONTINUATION) },
-                        filled = false
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("伴读与划词解析", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = "${compProvider?.providerName ?: "未指派服务"} · ${companionRoute.model.ifBlank { compProvider?.selectedModel ?: "未选模型" }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "配置模型",
-                        onClick = { onConfigureRoute(TaskScene.COMPANION) },
-                        filled = false
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(TaskScene.EMBEDDING.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = if (embProvider != null && embeddingRoute.model.isNotBlank()) {
-                                "${embProvider.providerName} · ${embeddingRoute.model}（已开启语义混合召回）"
-                            } else {
-                                "未启用（默认使用本地段落级 BM25 检索）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "配置模型",
-                        onClick = { onConfigureRoute(TaskScene.EMBEDDING) },
-                        filled = false
-                    )
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(TaskScene.TTS.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Text(
-                            text = if (ttsProvider != null && ttsRoute.model.isNotBlank()) {
-                                "${ttsProvider.providerName} · ${ttsRoute.model}（已接入 AI 听书语音）"
-                            } else {
-                                "未启用（默认使用设备系统语音）"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    GlassCapsuleButton(
-                        text = "配置模型",
-                        onClick = { onConfigureRoute(TaskScene.TTS) },
-                        filled = false
-                    )
-                }
-            }
-        }
-
-        // BYOK 快速配置与安全说明
-        GlassSectionCard(
-            title = "BYOK 安全与快速上手 · 已启用 $enabledCount / ${providers.size} 项",
-            contentPadding = PaddingValues(18.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            // AI 模型配置快捷入口卡
+            GlassSectionCard(
+                title = "模型配置工作台",
+                contentPadding = PaddingValues(20.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "纯本地密钥架构：所有 API Key 均通过 Android Keystore 加密存储，直连厂商官方或自建兼容网关。",
+                        text = if (providers.isEmpty()) "尚未配置 AI 模型服务" else "已连接 $enabledCount / ${providers.size} 项模型服务",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = activeText
+                    )
+                    Text(
+                        text = when (appTheme) {
+                            AppThemeMode.DARK -> "当前外观与阅读背景同步为深色模式"
+                            AppThemeMode.LIGHT -> "当前外观与阅读背景同步为浅色模式"
+                            AppThemeMode.FOLLOW_SYSTEM -> "当前外观与阅读背景跟随系统深浅色"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        GlassCapsuleButton(
+                            text = if (providers.isEmpty()) "立即添加模型服务" else "新增模型服务",
+                            onClick = onAddProvider,
+                            filled = true,
+                            icon = Icons.Rounded.Add
+                        )
+                        if (providers.isNotEmpty()) {
+                            GlassCapsuleButton(
+                                text = "编辑首项配置",
+                                onClick = { onSelectProvider(providers.first().id) },
+                                filled = false,
+                                icon = Icons.Rounded.Tune
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "任务分流",
+                            onClick = onOpenTaskRouting,
+                            filled = false,
+                            icon = Icons.Rounded.SwapHoriz
+                        )
+                    }
                 }
-                if (providers.isNotEmpty()) {
-                    Text(
-                        "在左侧点击任意提供商即可在此直接编辑参数、拉取模型或测试连通性。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+            }
+
+            // AI 任务分流状态卡
+            GlassSectionCard(
+                title = "AI 任务分流概览",
+                footer = "大纲策划可单独指派推理更强的高阶模型；正文续写与伴读归档各司其职，点击右侧即时切换",
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(TaskScene.OUTLINE.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = if (outlineProvider != null) {
+                                    "${outlineProvider.providerName} · ${outlineRoute.model.ifBlank { outlineProvider.selectedModel }}"
+                                } else {
+                                    "跟随续写（${contProvider?.providerName ?: "未指派服务"} · ${continuationRoute.model.ifBlank { contProvider?.selectedModel ?: "未选模型" }}）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "配置模型",
+                            onClick = { onConfigureRoute(TaskScene.OUTLINE) },
+                            filled = false
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("AI 续写与创作", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = "${contProvider?.providerName ?: "未指派服务"} · ${continuationRoute.model.ifBlank { contProvider?.selectedModel ?: "未选模型" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "配置模型",
+                            onClick = { onConfigureRoute(TaskScene.CONTINUATION) },
+                            filled = false
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("伴读与划词解析", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = "${compProvider?.providerName ?: "未指派服务"} · ${companionRoute.model.ifBlank { compProvider?.selectedModel ?: "未选模型" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "配置模型",
+                            onClick = { onConfigureRoute(TaskScene.COMPANION) },
+                            filled = false
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(TaskScene.EMBEDDING.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = if (embProvider != null && embeddingRoute.model.isNotBlank()) {
+                                    "${embProvider.providerName} · ${embeddingRoute.model}（已开启语义混合召回）"
+                                } else {
+                                    "未启用（默认使用本地段落级 BM25 检索）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "配置模型",
+                            onClick = { onConfigureRoute(TaskScene.EMBEDDING) },
+                            filled = false
+                        )
+                    }
+                    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(TaskScene.TTS.label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = if (ttsProvider != null && ttsRoute.model.isNotBlank()) {
+                                    "${ttsProvider.providerName} · ${ttsRoute.model}（已接入 AI 听书语音）"
+                                } else {
+                                    "未启用（默认使用设备系统语音）"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        GlassCapsuleButton(
+                            text = "配置模型",
+                            onClick = { onConfigureRoute(TaskScene.TTS) },
+                            filled = false
+                        )
+                    }
+                }
+            }
+
+            // BYOK 快速配置与安全说明
+            GlassSectionCard(
+                title = "BYOK 安全与快速上手 · 已启用 $enabledCount / ${providers.size} 项",
+                contentPadding = PaddingValues(18.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "API Key 经 Android Keystore 加密存储。开启密钥库后，可使用恢复口令在新设备恢复。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (providers.isNotEmpty()) {
+                        Text(
+                            "在左侧点击任意提供商即可在此直接编辑参数、拉取模型或测试连通性。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
         }

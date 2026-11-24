@@ -717,7 +717,7 @@ internal fun BoxScope.ReaderQuoteBar(
     val isDark = isDarkReader || isEffectiveDark
     val pinkAccent = if (isDark) Color(0xFFFF7A9E) else Color(0xFFD81B60)
     val purpleAccent = if (isDark) Color(0xFFB39DDB) else Color(0xFF6200EA)
-    val primaryChipColor = if (isDark) NovelColors.IndigoLight else MaterialTheme.colorScheme.primary
+    val primaryChipColor = MaterialTheme.colorScheme.primary
     val secondaryChipColor = if (isDark) Color(0xFF8AC5D4) else MaterialTheme.colorScheme.secondary
 
     AnimatedVisibility(

@@ -2,6 +2,7 @@ package com.novelai.assistant.ui.reader
 
 import com.novelai.assistant.data.db.ChapterEntity
 import com.novelai.assistant.data.db.ChapterOriginType
+import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.repository.BookRepository
 
 enum class TocFilter(val label: String) {
@@ -14,17 +15,25 @@ data class TocItem(
 )
 
 object ReaderTocTree {
-    fun filterAndBuild(list: List<ChapterEntity>, filter: TocFilter): List<TocItem> =
-        when (filter) {
-            TocFilter.ALL -> buildTree(list)
-            TocFilter.ORIGINAL -> list.filter { it.originType == ChapterOriginType.ORIGINAL }.map { TocItem(it, 0) }
-            TocFilter.AI -> buildTree(list)
+    fun filterAndBuild(
+        list: List<ChapterEntity>,
+        filter: TocFilter,
+        direction: SortDirection = SortDirection.ASC
+    ): List<TocItem> {
+        val descending = direction == SortDirection.DESC
+        return when (filter) {
+            TocFilter.ALL -> buildTree(list, descending)
+            TocFilter.ORIGINAL -> (if (descending) list.asReversed() else list)
+                .filter { it.originType == ChapterOriginType.ORIGINAL }
+                .map { TocItem(it, 0) }
+            TocFilter.AI -> buildTree(list, descending)
                 .filter { it.chapter.originType != ChapterOriginType.ORIGINAL }
                 .map { it.copy(depth = (it.depth - 1).coerceAtLeast(0)) }
         }
+    }
 
-    fun buildTree(list: List<ChapterEntity>): List<TocItem> {
-        val flattened = BookRepository.flattenChapterTree(list)
+    fun buildTree(list: List<ChapterEntity>, descending: Boolean = false): List<TocItem> {
+        val flattened = BookRepository.flattenChapterTree(list, descending)
         val byId = flattened.associateBy { it.id }
         fun depth(chapter: ChapterEntity): Int {
             var d = 0

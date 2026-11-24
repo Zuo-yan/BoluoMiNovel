@@ -170,6 +170,52 @@ object PromptBuilder {
         return listOf(ChatMessage("system", system), ChatMessage("user", user))
     }
 
+    /**
+     * AI 润色精修 Prompt：围绕作者指定的精修方向打磨草稿，保留既有剧情主线并输出完整纯正文。
+     */
+    fun reviseDraftMessages(
+        book: BookEntity,
+        parentChapter: ChapterEntity?,
+        currentDraft: String,
+        revisionInstruction: String,
+        useWorkshopCraft: Boolean = true,
+        styleMode: WorkshopStyleMode = WorkshopStyleMode.ORIGINAL_MIMIC,
+        lengthMode: ContinuationLengthMode = ContinuationLengthMode.STANDARD_CHAPTER
+    ): List<ChatMessage> {
+        val trimmedDirection = revisionInstruction.trim()
+        val system = buildString {
+            appendLine("你是资深小说精修编辑兼作者，正在对《${book.title}》${if (book.author.isNotBlank()) "（作者：${book.author}）" else ""}的新章草稿进行定向润色精修。")
+            appendLine("请在保持原著叙事视角、角色性格底色与前文剧情连贯性的前提下，按作者精修要求重新打磨整段草稿。")
+            appendLine()
+            appendLine(lengthMode.promptGuidance)
+            appendLine()
+            appendLine("【草稿精修核心要求】")
+            appendLine("1. 保留草稿的核心剧情脉络、关键事实与因果推进，不要脱离既定情节另起炉灶（除非精修指令明确要求调整冲突走向）；")
+            appendLine("2. 若草稿中存在 AI 腔调、套话、重复描写、扁平对白或节奏拖沓，请精准改写优化，使人物动作、神态、潜台词与场景衔接更自然有力；")
+            appendLine("3. 仅输出润色精修后的完整纯正文，严禁输出章节标题（如 # 第X章）、前言、修改说明、点评或任何元评论；")
+            if (trimmedDirection.isNotBlank()) {
+                appendLine("4. 本次核心精修方向（最高优先级）：$trimmedDirection")
+            } else {
+                appendLine("4. 全面打磨行文质感、节奏张力与细节画面感，保持原著声纹一致。")
+            }
+            appendWorkshopCraftBlock(useWorkshopCraft, styleMode)
+        }
+        val user = buildString {
+            if (parentChapter != null && parentChapter.content.isNotBlank()) {
+                appendLine("【上一章《${parentChapter.title}》结尾锚点（供衔接参考）】")
+                appendLine(parentChapter.content.takeLast(800))
+                appendLine()
+            }
+            if (trimmedDirection.isNotBlank()) {
+                appendLine("【本次精修指令】$trimmedDirection")
+                appendLine()
+            }
+            appendLine("【待精修草稿全文（请直接输出润色后的完整纯正文）】")
+            append(currentDraft)
+        }
+        return listOf(ChatMessage("system", system), ChatMessage("user", user))
+    }
+
     private fun StringBuilder.appendTimelineBlock(
         timeline: String,
         header: String = "=== 近期章节剧情脉络 ==="
@@ -547,7 +593,13 @@ object PromptBuilder {
             【剧情摘要】：<80~140字，客观交代本章核心事件、因果与结尾悬念>
             【人物与伏笔状态】：<40~90字，记录重要人物当下状态/位置/态度变化或埋下的关键伏笔>
         """.trimIndent()
-        val user = "章节标题：《${chapter.title}》\n正文：\n${formatChapterContextExcerpt(chapter.content)}"
+        val excerpt = formatCondensedThreePointExcerpt(
+            rawContent = chapter.content,
+            headLen = 900,
+            midLen = 900,
+            tailLen = 1200
+        )
+        val user = "章节标题：《${chapter.title}》\n正文：\n$excerpt"
         return listOf(ChatMessage("system", system), ChatMessage("user", user))
     }
 
@@ -602,7 +654,8 @@ object PromptBuilder {
                 appendLine(skillPrompt)
             } else {
                 appendLine()
-                appendLine(AiSkills.COMMENT_SMART_REPLY.systemPrompt)
+                appendLine("【默认伴读准则】")
+                appendLine("请保持冷静、准确、紧贴原文的伴读风格：依据上述已给出的原文片段、剧情脉络与人物状态台账进行客观解答与细节引证（引用时注明章节名）；严禁使用段评玩梗或轻浮吐槽腔调敷衍；若已提供文本中缺乏依据，请直接说明，切勿凭空编造。")
             }
         }
         val messages = mutableListOf(ChatMessage("system", system))

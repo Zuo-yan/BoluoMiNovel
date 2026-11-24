@@ -26,8 +26,12 @@ class SfSessionRepository @Inject constructor(
     private var cookie = storage.getDecrypted("sf_app_session").orEmpty()
     private val _account = MutableStateFlow<SfAccount?>(null)
     val account = _account.asStateFlow()
+    private val _sessionExpired = MutableStateFlow(false)
+    val sessionExpired = _sessionExpired.asStateFlow()
     private val _wealth = MutableStateFlow<SfWealth?>(null)
     val wealth = _wealth.asStateFlow()
+    private val _cloudShelfRevision = MutableStateFlow(0L)
+    val cloudShelfRevision = _cloudShelfRevision.asStateFlow()
     val safety = api.guard.state
     suspend fun acknowledgeCooldown() = api.guard.acknowledgeCooldown()
     suspend fun forceBypassSafety() = api.guard.forceBypass()
@@ -44,27 +48,36 @@ class SfSessionRepository @Inject constructor(
             storage.putEncrypted("sf_app_session", newCookie)
             storage.putEncrypted("sfacg_cookie", "") // obsolete web-cookie setting
         }
+        api.guard.invalidatePending()
+        api.clearShelfCache()
         cookie = newCookie
+        _wealth.value = null
+        _sessionExpired.value = false
         _account.value = account
-        loadWealth()
+        _cloudShelfRevision.value++
     }
 
     suspend fun validate() = lock.withLock {
         if (cookie.isBlank()) return@withLock
+        inspectAccount()
+        loadWealth()
+    }
+
+    private suspend fun inspectAccount() {
         try {
             _account.value = api.inspect(cookie)
-            loadWealth()
         } catch (e: SfException) {
-            if (e.kind == SfFailureKind.AUTH) clear()
+            if (e.kind == SfFailureKind.AUTH) clear(expired = true)
             throw e
         }
     }
 
     suspend fun logout() = lock.withLock { clear() }
-    private fun clear() {
+    private fun clear(expired: Boolean = false) {
         api.guard.invalidatePending()
         cookie = ""
         api.clearShelfCache()
+        _sessionExpired.value = expired
         _account.value = null
         _wealth.value = null
         storage.putEncrypted("sf_app_session", "")
@@ -78,10 +91,13 @@ class SfSessionRepository @Inject constructor(
 
     private suspend fun loadWealth() {
         try { _wealth.value = api.wealth(cookie) }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: SfException) {
-            if (e.kind == SfFailureKind.AUTH) clear()
-            if (e.kind != SfFailureKind.INVALID) throw e
+            _wealth.value = null
+            when (e.kind) {
+                SfFailureKind.AUTH -> inspectAccount()
+                SfFailureKind.INVALID -> Unit
+                else -> throw e
+            }
         }
     }
 
@@ -103,38 +119,36 @@ class SfSessionRepository @Inject constructor(
     suspend fun fetchOfficialTags() = api.fetchOfficialTags()
     suspend fun fetchCategories() = api.fetchCategories()
     suspend fun browseFiltered(filter: SfBrowseFilter, page: Int = 1, sort: String = "viewtimes") = api.browseFiltered(filter, page, sort = sort)
-    suspend fun addToCloudShelf(novelId: String, pocketId: String = "-1") = api.addToCloudShelf(cookie, novelId, pocketId)
+    suspend fun cloudShelfOptions(novelId: String) = lock.withLock { api.cloudShelfOptions(cookie, novelId) }
+    suspend fun addToCloudShelf(novelId: String, pocketId: String) = lock.withLock {
+        api.addToCloudShelf(cookie, novelId, pocketId).also { result ->
+            if (result.success) _cloudShelfRevision.value++
+        }
+    }
+    suspend fun removeFromCloudShelf(novelId: String, pocketId: String) = lock.withLock {
+        api.removeFromCloudShelf(cookie, novelId, pocketId).also { removed ->
+            if (removed) _cloudShelfRevision.value++
+        }
+    }
     suspend fun novelComments(novelId: String, page: Int = 1) = api.novelComments(novelId, page)
     suspend fun newRecommendations(page: Int = 1) = api.newRecommendations(page)
     suspend fun relatedBookLists(id: String, page: Int = 1) = api.relatedBookLists(id, page)
 
-    suspend fun shelves() = api.shelves(cookie)
-    suspend fun shelfPage(id: String, name: String, page: Int) = api.shelfPage(cookie, id, name, page)
+    suspend fun shelves() = lock.withLock { api.shelves(cookie) }
+    suspend fun shelfBooks(id: String, name: String) = lock.withLock { api.shelfBooks(cookie, id, name) }
     suspend fun catalog(id: String) = api.catalog(id)
-    suspend fun chapter(id: String, paid: Boolean): String {
-        try {
-            return withContext(Dispatchers.IO) {
-                api.chapter(id, cookie, paid) { raw -> buildString { raw.forEach { append(decoder[it.toString()] ?: it) } } }
-            }
-        } catch (e: SfException) {
-            if (e.kind == SfFailureKind.AUTH) { _account.value = null }
-            throw e
+    suspend fun chapter(id: String, paid: Boolean): String =
+        withContext(Dispatchers.IO) {
+            api.chapter(id, cookie, paid) { raw -> buildString { raw.forEach { append(decoder[it.toString()] ?: it) } } }
         }
-    }
 
     suspend fun chapterWithComments(
         id: String,
         paid: Boolean
-    ): Pair<String, List<SfParagraphCommentSummary>> {
-        try {
-            return withContext(Dispatchers.IO) {
-                api.chapterWithComments(id, cookie, paid) { raw ->
-                    buildString { raw.forEach { append(decoder[it.toString()] ?: it) } }
-                }
+    ): Pair<String, List<SfParagraphCommentSummary>> =
+        withContext(Dispatchers.IO) {
+            api.chapterWithComments(id, cookie, paid) { raw ->
+                buildString { raw.forEach { append(decoder[it.toString()] ?: it) } }
             }
-        } catch (e: SfException) {
-            if (e.kind == SfFailureKind.AUTH) _account.value = null
-            throw e
         }
-    }
 }

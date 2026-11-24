@@ -1,5 +1,6 @@
 package com.novelai.assistant.data.sf
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -19,6 +20,11 @@ class SfApi(
     private val device: String,
     val guard: SfRequestGuard = SfRequestGuard()
 ) {
+    private data class Pocket(val id: String, val name: String, val books: List<SfShelfBook>?) {
+        val isDefault: Boolean get() = name == "未分类" || id == "-1"
+    }
+
+    private val otherMediaShelfNames = setOf("对话小说", "声音视频", "声音/视频", "漫画")
     private val json = Json { ignoreUnknownKeys = true }
     private var embeddedShelves: Map<String, List<SfShelfBook>> = emptyMap()
     fun clearShelfCache() { embeddedShelves = emptyMap() }
@@ -87,6 +93,7 @@ class SfApi(
         if (response.status in 300..399) {
             throw SfException(SfFailureKind.CLIENT, "服务要求重定向，请检查客户端更新")
         }
+        if (method == "DELETE" && response.status == 204 && response.body.isBlank()) return@request JsonNull to response
         val payload = try {
             json.parseToJsonElement(response.body).jsonObject
         } catch (_: Exception) {
@@ -94,6 +101,7 @@ class SfApi(
                 throw SfException(SfFailureKind.RISK, "平台要求安全验证，已停止请求")
             }
             if (response.status == 417) throw SfException(SfFailureKind.SIGNATURE, SIGNATURE_MESSAGE)
+            if (response.status == 422) throw validationFailure(path, method, response.status)
             throw SfException(
                 when (response.status) {
                     401 -> SfFailureKind.AUTH
@@ -105,7 +113,8 @@ class SfApi(
         }
         val status = payload.obj("status")
         val code = status.text("httpCode").toIntOrNull() ?: response.status
-        val serverMessage = status.text("msg") + status.text("message")
+        val messageCandidates = listOf(status.text("msg"), status.text("message"), payload.text("msg"), payload.text("message"))
+        val serverMessage = messageCandidates.joinToString(" ")
         // 立即熔断风控，绝不盲目重试防止账号封控
         if (status.text("errorCode") == "1148") {
             throw SfException(SfFailureKind.RISK, "账号需要安全验证（1148）。请到官方菠萝包 App 完成验证，再回来重新登录")
@@ -121,7 +130,7 @@ class SfApi(
         if (code == 401 || response.status == 401) {
             throw SfException(
                 SfFailureKind.AUTH,
-                if (body == null) "登录已失效，请重新登录"
+                if (path != "sessions") "登录已失效，请重新登录"
                 else "登录未成功，请检查账号密码；若需安全验证，请先到官方 App 完成"
             )
         }
@@ -135,13 +144,50 @@ class SfApi(
                 "账号无权读取此内容，请在官方 App 确认权限或安全验证"
             )
         }
+        if (code == 422 || response.status == 422) {
+            val reason = messageCandidates.firstNotNullOfOrNull { safeValidationMessage(it, path, cookie) }
+            val kind = if (path.startsWith("Chaps/") && subscriptionRequired.containsMatchIn(serverMessage)) {
+                SfFailureKind.UNPURCHASED
+            } else {
+                SfFailureKind.INVALID
+            }
+            throw validationFailure(path, method, response.status, status.text("errorCode").toIntOrNull(), kind, reason)
+        }
         if (code !in 200..299 || response.status !in 200..299) {
             throw SfException(
                 if (code in 500..599) SfFailureKind.NETWORK else SfFailureKind.INVALID,
-                "菠萝包接口返回状态 $code，请稍后重试"
+                "菠萝包接口返回状态 ${if (code in 200..299) response.status else code}，请稍后重试"
             )
         }
         (payload["data"] ?: JsonNull) to response
+    }
+
+    private fun validationFailure(
+        path: String,
+        method: String,
+        httpStatus: Int,
+        errorCode: Int? = null,
+        kind: SfFailureKind = SfFailureKind.INVALID,
+        reason: String? = null
+    ): SfException {
+        val route = path.substringBefore('?').replace(routeId, "{id}")
+        Log.w("SfApi", "$method $route: HTTP $httpStatus, 业务状态 422, 错误码 ${errorCode ?: "未知"}, 类型 $kind")
+        val message = when {
+            kind == SfFailureKind.UNPURCHASED -> "本章需要订阅，请在官方菠萝包 App 确认购买状态"
+            reason != null -> reason
+            else -> "菠萝包拒绝了本次操作（422），请检查操作条件"
+        }
+        return SfException(kind, message)
+    }
+
+    private fun safeValidationMessage(text: String, path: String, cookie: String): String? {
+        val message = text.trim()
+        if (path == "sessions" || message.isEmpty() || message.length > 160 || credentialText.containsMatchIn(message)) return null
+        val containsCookieValue = cookie.split(';').any {
+            val value = it.substringAfter('=', "").trim()
+            value.isNotEmpty() && message.contains(value)
+        }
+        return message.takeUnless { containsCookieValue }
     }
 
     private fun validateChapterRequest(id: String, cookie: String, paid: Boolean): String {
@@ -154,6 +200,12 @@ class SfApi(
 
     private companion object {
         const val SIGNATURE_MESSAGE = "菠萝包暂未接受请求签名，请稍后重新加载（417）"
+        val subscriptionRequired = Regex("未购|未订阅|需要(?:先)?(?:购买|订阅)|请(?:先)?(?:购买|订阅)|(?:购买|订阅)后|无权阅读")
+        val duplicateShelfBook = Regex(
+            "已(?:经)?在.{0,10}书架|已(?:经)?(?:加入|添加|有(?:该|此)(?:作品|书籍|小说))|已存在|重复添加"
+        )
+        val routeId = Regex("(?<=/)-?\\d+(?=/|$)")
+        val credentialText = Regex("""\b(?:cookie|authorization|bearer|sfsecurity|token|password|session[_-]?(?:app|pc))\b|\.SFCommunity|https?://|[\p{Cc}<>]""", RegexOption.IGNORE_CASE)
     }
 
     suspend fun login(username: String, password: String): Pair<SfAccount, String> {
@@ -172,15 +224,37 @@ class SfApi(
 
     suspend fun inspect(cookie: String): SfAccount = SfProtocol.account(request("user", cookie).first.jsonObject)
 
-    suspend fun shelves(cookie: String): List<Pair<String, String>> {
+    private suspend fun pockets(cookie: String): List<Pocket> {
         if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
         val data = request("user/Pockets?expand=novels", cookie).first as? JsonArray
             ?: throw SfException(SfFailureKind.INVALID, "书架列表格式已变化")
-        embeddedShelves = data.map { it.jsonObject }.filter { it.obj("expand")["novels"] is JsonArray }.associate { shelf ->
-            shelf.text("pocketId") to shelf.obj("expand").array("novels")
-                .mapNotNull { (it as? JsonObject)?.let { b -> SfProtocol.shelfBook(b, shelf.text("name")) } }
+        return data.mapNotNull { item ->
+            val shelf = item as? JsonObject ?: return@mapNotNull null
+            val id = shelf.text("pocketId").takeIf { it.matches(Regex("-?\\d+")) } ?: return@mapNotNull null
+            val name = shelf.text("name").ifBlank { if (id == "-1") "默认书架" else "分类 $id" }
+            val books = (shelf.obj("expand")["novels"] as? JsonArray)?.mapNotNull {
+                (it as? JsonObject)?.let { book -> SfProtocol.shelfBook(book, name) }
+            }
+            Pocket(id, name, books)
+        }.distinctBy { it.id }.sortedBy { !it.isDefault }
+    }
+
+    private suspend fun novelPockets(cookie: String): List<Pocket> = pockets(cookie).filterNot { pocket ->
+        val name = pocket.name.trim().replace('／', '/')
+        !pocket.isDefault && pocket.books == null && name in otherMediaShelfNames
+    }
+
+    suspend fun shelves(cookie: String): List<Pair<String, String>> {
+        val pockets = novelPockets(cookie)
+        embeddedShelves = pockets.mapNotNull { pocket -> pocket.books?.let { pocket.id to it } }.toMap()
+        return pockets.map { it.id to it.name }
+    }
+
+    suspend fun cloudShelfOptions(cookie: String, novelId: String): List<SfCloudShelf> {
+        require(novelId.matches(Regex("\\d+"))) { "无效书号" }
+        return novelPockets(cookie).map { pocket ->
+            SfCloudShelf(pocket.id, pocket.name, pocket.books?.any { it.id == novelId }, pocket.isDefault)
         }
-        return data.map { it.jsonObject }.map { it.text("pocketId") to it.text("name") }
     }
 
     suspend fun shelfPage(cookie: String, shelfId: String, name: String, page: Int): List<SfShelfBook> {
@@ -191,6 +265,19 @@ class SfApi(
         val list = if (data is JsonArray) data else (data as? JsonObject)?.array("novels")
             ?: throw SfException(SfFailureKind.INVALID, "书架作品列表格式已变化")
         return list.mapNotNull { (it as? JsonObject)?.let { item -> SfProtocol.shelfBook(item, name) } }
+    }
+
+    suspend fun shelfBooks(cookie: String, shelfId: String, name: String): List<SfShelfBook> {
+        if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+        embeddedShelves[shelfId]?.let { return it.distinctBy(SfShelfBook::id) }
+        val books = linkedMapOf<String, SfShelfBook>()
+        var page = 1
+        do {
+            val batch = shelfPage(cookie, shelfId, name, page++)
+            val countBefore = books.size
+            batch.forEach { book -> books.putIfAbsent(book.id, book) }
+        } while (batch.size == 30 && books.size > countBefore)
+        return books.values.toList()
     }
 
     suspend fun catalog(id: String): SfCatalog {
@@ -382,24 +469,37 @@ class SfApi(
         }
     }
 
-    suspend fun addToCloudShelf(cookie: String, novelId: String, pocketId: String = "-1"): SfSignResult {
+    suspend fun addToCloudShelf(cookie: String, novelId: String, pocketId: String = "-1"): SfCloudShelfResult {
         if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+        require(pocketId.matches(Regex("-?\\d+"))) { "无效书架分类" }
         val numId = novelId.removePrefix("sf:").toIntOrNull() ?: throw SfException(SfFailureKind.INVALID, "无效书号")
         val body = buildJsonObject { put("novelId", numId) }.toString()
         return try {
             val (data, _) = request("pockets/$pocketId/novels", cookie, body = body, method = "POST")
+            embeddedShelves = embeddedShelves - pocketId
             val msg = (data as? JsonObject)?.text("msg")?.ifBlank { "已成功加入菠萝包云端书架" } ?: "已成功加入菠萝包云端书架"
-            SfSignResult(true, msg)
+            SfCloudShelfResult(SfCloudShelfAddition.ADDED, msg)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: SfException) {
             val err = e.message.orEmpty()
-            if (err.contains("已存在") || err.contains("重复") || err.contains("已经添加")) {
-                SfSignResult(true, "该书已在菠萝包云端书架")
+            if (e.kind == SfFailureKind.INVALID && duplicateShelfBook.containsMatchIn(err)) {
+                embeddedShelves = embeddedShelves - pocketId
+                SfCloudShelfResult(SfCloudShelfAddition.ALREADY_PRESENT, "该书已在菠萝包云端书架")
             } else {
-                SfSignResult(false, err.ifBlank { "加入云端书架失败，请稍后重试" })
+                SfCloudShelfResult(SfCloudShelfAddition.REJECTED, err.ifBlank { "加入云端书架失败，请稍后重试" })
             }
         }
+    }
+
+    suspend fun removeFromCloudShelf(cookie: String, novelId: String, pocketId: String): Boolean {
+        if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+        require(novelId.matches(Regex("\\d+")) && pocketId.matches(Regex("-?\\d+"))) { "无效的书号或书架分类" }
+        request("pockets/$pocketId/novels/$novelId", cookie, method = "DELETE")
+        embeddedShelves = embeddedShelves - pocketId
+        val updatedPocket = pockets(cookie).firstOrNull { it.id == pocketId } ?: return false
+        val books = updatedPocket.books ?: shelfBooks(cookie, pocketId, updatedPocket.name)
+        return books.none { it.id == novelId }
     }
 
     suspend fun novelComments(novelId: String, page: Int = 1, size: Int = 20): List<SfComment> {

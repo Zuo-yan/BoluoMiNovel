@@ -80,6 +80,7 @@ import com.novelai.assistant.ui.components.GlassFilterPill
 import com.novelai.assistant.ui.components.GlassGradientBar
 import com.novelai.assistant.ui.components.GlassGradientDirection
 import com.novelai.assistant.ui.components.GlassSceneType
+import com.novelai.assistant.ui.components.GlassScrollContainerScope
 import com.novelai.assistant.ui.components.GlassSearchCapsule
 import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
@@ -104,7 +105,7 @@ fun SfComicBrowseScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LaunchedEffect(Unit) {
@@ -306,7 +307,7 @@ fun SfComicReaderScreen(
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -370,241 +371,243 @@ fun SfComicReaderScreen(
                     }
                 }
                 state.info != null -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .glassSource(comicHaze)
-                            .pointerInput(state.currentChapterIndex, state.loadedChapterIndex) {
-                                awaitPointerEventScope {
-                                    var dragStartY: Float? = null
-                                    var draggedUp = false
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Final)
-                                        when (event.type) {
-                                            PointerEventType.Press -> {
-                                                dragStartY = event.changes.firstOrNull()?.position?.y
-                                                draggedUp = false
-                                            }
-                                            PointerEventType.Move -> {
-                                                val currentY = event.changes.firstOrNull()?.position?.y
-                                                val startY = dragStartY
-                                                if (startY != null && currentY != null && startY - currentY > viewConfiguration.touchSlop) {
-                                                    draggedUp = true
-                                                }
-                                            }
-                                            PointerEventType.Release -> {
-                                                if (draggedUp && event.changes.none { it.pressed }) {
-                                                    viewModel.advanceIfAtEnd()
-                                                }
-                                                if (event.changes.none { it.pressed }) {
-                                                    dragStartY = null
+                    GlassScrollContainerScope {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .glassSource(comicHaze)
+                                .pointerInput(state.currentChapterIndex, state.loadedChapterIndex) {
+                                    awaitPointerEventScope {
+                                        var dragStartY: Float? = null
+                                        var draggedUp = false
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Final)
+                                            when (event.type) {
+                                                PointerEventType.Press -> {
+                                                    dragStartY = event.changes.firstOrNull()?.position?.y
                                                     draggedUp = false
                                                 }
+                                                PointerEventType.Move -> {
+                                                    val currentY = event.changes.firstOrNull()?.position?.y
+                                                    val startY = dragStartY
+                                                    if (startY != null && currentY != null && startY - currentY > viewConfiguration.touchSlop) {
+                                                        draggedUp = true
+                                                    }
+                                                }
+                                                PointerEventType.Release -> {
+                                                    if (draggedUp && event.changes.none { it.pressed }) {
+                                                        viewModel.advanceIfAtEnd()
+                                                    }
+                                                    if (event.changes.none { it.pressed }) {
+                                                        dragStartY = null
+                                                        draggedUp = false
+                                                    }
+                                                }
+                                                else -> {
+                                                    if (event.changes.none { it.pressed }) {
+                                                        dragStartY = null
+                                                        draggedUp = false
+                                                    }
+                                                }
                                             }
-                                            else -> {
-                                                if (event.changes.none { it.pressed }) {
-                                                    dragStartY = null
-                                                    draggedUp = false
+                                        }
+                                    }
+                                },
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                top = statusTop + 72.dp,
+                                bottom = navBottom + 144.dp
+                            ),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    GlassSectionCard(
+                                        modifier = Modifier.widthIn(max = 840.dp),
+                                        contentPadding = PaddingValues(16.dp)
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            AsyncCover(
+                                                title = state.info!!.comic.title,
+                                                uri = state.info!!.comic.cover,
+                                                modifier = Modifier
+                                                    .width(76.dp)
+                                                    .height(102.dp),
+                                                shape = RoundedCornerShape(10.dp),
+                                                maxDimension = 512
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text(
+                                                    text = state.info!!.comic.title,
+                                                    style = MaterialTheme.typography.titleLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = primaryText
+                                                )
+                                                Text(
+                                                    text = "共 ${state.info!!.chapters.size} 话",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = secondaryText
+                                                )
+                                                val chapter = state.info!!.chapters.getOrNull(state.currentChapterIndex)
+                                                if (chapter != null) {
+                                                    Text(
+                                                        text = chapter.title,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = accentText,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            },
-                        state = listState,
-                        contentPadding = PaddingValues(
-                            top = statusTop + 72.dp,
-                            bottom = navBottom + 144.dp
-                        ),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                GlassSectionCard(
-                                    modifier = Modifier.widthIn(max = 840.dp),
-                                    contentPadding = PaddingValues(16.dp)
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                                        AsyncCover(
-                                            title = state.info!!.comic.title,
-                                            uri = state.info!!.comic.cover,
-                                            modifier = Modifier
-                                                .width(76.dp)
-                                                .height(102.dp),
-                                            shape = RoundedCornerShape(10.dp),
-                                            maxDimension = 512
+                            }
+
+                            if (state.loading) {
+                                item(key = "chapter-loading") {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        LinearProgressIndicator(Modifier.widthIn(max = 840.dp).fillMaxWidth())
+                                    }
+                                }
+                            }
+                            if (state.loading && state.pages.isNotEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "切换到第 ${state.currentChapterIndex + 1} 话",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = secondaryText
                                         )
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Text(
-                                                text = state.info!!.comic.title,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = primaryText
-                                            )
-                                            Text(
-                                                text = "共 ${state.info!!.chapters.size} 话",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = secondaryText
-                                            )
-                                            val chapter = state.info!!.chapters.getOrNull(state.currentChapterIndex)
-                                            if (chapter != null) {
-                                                Text(
-                                                    text = chapter.title,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = accentText,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
+                                    }
+                                }
+                            }
+                            state.error?.let { error ->
+                                item(key = "chapter-error") {
+                                    Column(
+                                        modifier = Modifier
+                                            .widthIn(max = 840.dp)
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(error, color = MaterialTheme.colorScheme.error)
+                                        GlassCapsuleButton(
+                                            text = "重试本章",
+                                            onClick = { viewModel.openChapter(state.currentChapterIndex) },
+                                            filled = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            items(state.pages, key = { it }) { page ->
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncCover(
+                                        title = state.info!!.comic.title,
+                                        uri = page,
+                                        modifier = Modifier
+                                            .widthIn(max = 840.dp)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp),
+                                        shape = RoundedCornerShape(4.dp),
+                                        contentScale = ContentScale.FillWidth,
+                                        maxDimension = 2048,
+                                        placeholder = {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(420.dp)
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(26.dp),
+                                                    strokeWidth = 2.5.dp
                                                 )
                                             }
                                         }
-                                    }
+                                    )
                                 }
                             }
-                        }
 
-                        if (state.loading) {
-                            item(key = "chapter-loading") {
-                                Box(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    LinearProgressIndicator(Modifier.widthIn(max = 840.dp).fillMaxWidth())
-                                }
-                            }
-                        }
-                        if (state.loading && state.pages.isNotEmpty()) {
-                            item {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    Spacer(Modifier.width(8.dp))
+                            if (state.pages.isEmpty() && !state.loading && state.error == null) {
+                                item(key = "preparing") {
                                     Text(
-                                        text = "切换到第 ${state.currentChapterIndex + 1} 话",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "正在准备本章图片",
+                                        modifier = Modifier.padding(20.dp),
                                         color = secondaryText
                                     )
                                 }
                             }
-                        }
-                        state.error?.let { error ->
-                            item(key = "chapter-error") {
-                                Column(
-                                    modifier = Modifier
-                                        .widthIn(max = 840.dp)
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(error, color = MaterialTheme.colorScheme.error)
-                                    GlassCapsuleButton(
-                                        text = "重试本章",
-                                        onClick = { viewModel.openChapter(state.currentChapterIndex) },
-                                        filled = false
-                                    )
-                                }
-                            }
-                        }
-
-                        items(state.pages, key = { it }) { page ->
-                            Box(
-                                modifier = Modifier.fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AsyncCover(
-                                    title = state.info!!.comic.title,
-                                    uri = page,
-                                    modifier = Modifier
-                                        .widthIn(max = 840.dp)
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp),
-                                    shape = RoundedCornerShape(4.dp),
-                                    contentScale = ContentScale.FillWidth,
-                                    maxDimension = 2048,
-                                    placeholder = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(420.dp)
-                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(26.dp),
-                                                strokeWidth = 2.5.dp
-                                            )
+                            if (state.pages.isNotEmpty() && !state.loading) {
+                                item(key = "chapter-end") {
+                                    val atLastChapter = state.currentChapterIndex >= chapterCount - 1
+                                    LaunchedEffect(state.currentChapterIndex, atLastChapter) {
+                                        if (!atLastChapter) {
+                                            delay(650)
+                                            viewModel.armNextChapter()
                                         }
                                     }
-                                )
-                            }
-                        }
-
-                        if (state.pages.isEmpty() && !state.loading && state.error == null) {
-                            item(key = "preparing") {
-                                Text(
-                                    text = "正在准备本章图片",
-                                    modifier = Modifier.padding(20.dp),
-                                    color = secondaryText
-                                )
-                            }
-                        }
-                        if (state.pages.isNotEmpty() && !state.loading) {
-                            item(key = "chapter-end") {
-                                val atLastChapter = state.currentChapterIndex >= chapterCount - 1
-                                LaunchedEffect(state.currentChapterIndex, atLastChapter) {
-                                    if (!atLastChapter) {
-                                        delay(650)
-                                        viewModel.armNextChapter()
+                                    Column(
+                                        modifier = Modifier
+                                            .widthIn(max = 840.dp)
+                                            .fillMaxWidth()
+                                    ) {
+                                        HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                                        Text(
+                                            text = "本话结束",
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = primaryText,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = currentTitle,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                                            color = secondaryText,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Text(
+                                            text = if (!atLastChapter) "继续下滑，自动阅读下一话" else "已经读完最后一话",
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            color = if (canNext) accentText else secondaryText,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Spacer(Modifier.height(24.dp))
+                                        Box(Modifier.fillMaxWidth().height(48.dp))
                                     }
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .widthIn(max = 840.dp)
-                                        .fillMaxWidth()
-                                ) {
-                                    HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                                    Text(
-                                        text = "本话结束",
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = primaryText,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        text = currentTitle,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                                        color = secondaryText,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        text = if (!atLastChapter) "继续下滑，自动阅读下一话" else "已经读完最后一话",
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        color = if (canNext) accentText else secondaryText,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Spacer(Modifier.height(24.dp))
-                                    Box(Modifier.fillMaxWidth().height(48.dp))
                                 }
                             }
                         }
@@ -809,7 +812,7 @@ private fun SfComicRow(comic: SfComic, onClick: () -> Unit) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
-    val accentText = if (isDark) NovelColors.GlassAccentBlueDark else MaterialTheme.colorScheme.primary
+    val accentText = MaterialTheme.colorScheme.primary
 
     LiquidGlassBox(
         modifier = Modifier

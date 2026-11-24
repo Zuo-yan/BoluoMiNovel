@@ -79,6 +79,7 @@ import com.novelai.assistant.ui.listening.ListeningScreen
 import com.novelai.assistant.ui.reader.ReaderScreen
 import com.novelai.assistant.ui.settings.ProviderEditScreen
 import com.novelai.assistant.ui.settings.SettingsScreen
+import com.novelai.assistant.ui.cloud.CloudAccountScreen
 import com.novelai.assistant.ui.settings.TaskRoutingScreen
 import com.novelai.assistant.ui.tree.BranchTreeScreen
 
@@ -97,6 +98,7 @@ object Routes {
     const val SF_AUTHOR = "sf_author/{bookId}?name={name}"
     const val ASSISTANT = "assistant"
     const val SETTINGS = "settings"
+    const val CLOUD_ACCOUNT = "cloud-account"
     const val LISTENING = "listening"
     const val READER = "reader/{bookId}?chapter={chapter}"
     const val GENERATE = "generate/{bookId}/{chapterId}?mode={mode}"
@@ -348,16 +350,29 @@ fun NovelApp(
                                     if (chapterIndex >= 0) Routes.readerAt(bookId, chapterIndex)
                                     else Routes.reader(bookId)
                                 )
-                            }
+                            },
+                            onOpenCloudAccount = { navController.navigate(Routes.CLOUD_ACCOUNT) }
                         )
                         composable(Routes.ASSISTANT) {
-                            AssistantScreen(hazeState = hazeState)
+                            AssistantScreen(
+                                onOpenReader = { bookId ->
+                                    navController.navigate(Routes.reader(bookId))
+                                },
+                                onOpenContinuation = { bookId, chapterId ->
+                                    navController.navigate(Routes.generate(bookId, chapterId))
+                                },
+                                hazeState = hazeState
+                            )
                         }
                         composable(Routes.SETTINGS) {
                             SettingsScreen(
                                 onEditProvider = { navController.navigate(Routes.providerEdit(it)) },
-                                onOpenTaskRouting = { navController.navigate(Routes.taskRouting()) }
+                                onOpenTaskRouting = { navController.navigate(Routes.taskRouting()) },
+                                onOpenCloudAccount = { navController.navigate(Routes.CLOUD_ACCOUNT) }
                             )
+                        }
+                        composable(Routes.CLOUD_ACCOUNT) {
+                            CloudAccountScreen(onBack = { navController.popBackStack() })
                         }
                         composable(Routes.TASK_ROUTING) {
                             TaskRoutingScreen(

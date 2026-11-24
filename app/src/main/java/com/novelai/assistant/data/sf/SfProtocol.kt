@@ -9,6 +9,10 @@ import kotlinx.serialization.json.jsonObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.TextNode
 import java.security.MessageDigest
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.TemporalQueries
 
 internal fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.contentOrNull.orEmpty()
 internal fun JsonObject.obj(key: String): JsonObject = get(key) as? JsonObject ?: JsonObject(emptyMap())
@@ -87,9 +91,16 @@ object SfProtocol {
             book.text("novelName").ifBlank { "未命名作品" },
             book.text("authorName"),
             book.text("novelCover").ifBlank { book.obj("expand").text("bigNovelCover") }.takeIf { it.isNotBlank() },
-            shelf
+            shelf,
+            parseShelfMarkTime(data.text("markDateTime").ifBlank { book.text("markDateTime") })
         )
     }
+
+    private fun parseShelfMarkTime(value: String): Long? = runCatching {
+        val timestamp = DateTimeFormatter.ISO_DATE_TIME.parse(value.trim().replace(' ', 'T'))
+        val offset = timestamp.query(TemporalQueries.offset()) ?: ZoneOffset.ofHours(8)
+        LocalDateTime.from(timestamp).toInstant(offset).toEpochMilli().takeIf { it > 0 }
+    }.getOrNull()
 
     fun content(data: JsonObject, paid: Boolean = true, decode: (String) -> String): String {
         if ((paid && listOf("isPurchased", "isBuy").any {

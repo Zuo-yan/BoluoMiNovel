@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.db.NovelDatabase
 import com.novelai.assistant.data.sf.SfAuthorPortfolio
 import com.novelai.assistant.data.sf.SfBookDetail
+import com.novelai.assistant.data.sf.SfCloudShelf
 import com.novelai.assistant.data.sf.SfComment
 import com.novelai.assistant.data.sf.SfDownloadManager
 import com.novelai.assistant.data.sf.SfLibraryRepository
@@ -34,6 +35,15 @@ internal fun mergeSfComments(
 
 internal const val SF_COMMENTS_PAGE_SIZE = 20
 
+data class SfCloudShelfState(
+    val shelves: List<SfCloudShelf> = emptyList(),
+    val loading: Boolean = false,
+    val updatingShelfId: String? = null,
+    val error: String? = null
+) {
+    val isOnShelf: Boolean get() = shelves.any { it.containsBook == true }
+}
+
 @HiltViewModel
 class SfBookDetailViewModel @Inject constructor(
     private val session: SfSessionRepository,
@@ -53,8 +63,11 @@ class SfBookDetailViewModel @Inject constructor(
     private val _detailError = MutableStateFlow<String?>(null)
     val detailError = _detailError.asStateFlow()
 
-    val cloudShelfMsg = MutableStateFlow<String?>(null)
-    fun clearCloudShelfMsg() { cloudShelfMsg.value = null }
+    private val _cloudShelf = MutableStateFlow(SfCloudShelfState())
+    val cloudShelf = _cloudShelf.asStateFlow()
+    private val _cloudShelfMsg = MutableStateFlow<String?>(null)
+    val cloudShelfMsg = _cloudShelfMsg.asStateFlow()
+    fun clearCloudShelfMsg() { _cloudShelfMsg.value = null }
 
     // 评论状态
     val comments = MutableStateFlow<List<SfComment>>(emptyList())
@@ -82,6 +95,7 @@ class SfBookDetailViewModel @Inject constructor(
 
     private var detailJob: Job? = null
     private var cloudShelfJob: Job? = null
+    private var cloudShelfBookId: String? = null
 
     private val selectedBook = MutableStateFlow<String?>(null)
 
@@ -153,16 +167,46 @@ class SfBookDetailViewModel @Inject constructor(
         }
     }
 
-    fun addToCloudShelf(novelId: String) {
-        if (cloudShelfJob?.isActive == true) return
+    fun loadCloudShelves(bookId: String) {
+        val novelId = bookId.removePrefix("sf:")
+        if (!novelId.matches(Regex("\\d+"))) return
+        if (cloudShelfBookId == novelId && cloudShelfJob?.isActive == true) return
+        cloudShelfJob?.cancel()
+        cloudShelfBookId = novelId
+        _cloudShelf.value = SfCloudShelfState(loading = true)
         cloudShelfJob = viewModelScope.launch {
             try {
-                val res = session.addToCloudShelf(novelId)
-                cloudShelfMsg.value = res.message
+                val shelves = session.cloudShelfOptions(novelId)
+                _cloudShelf.value = SfCloudShelfState(shelves = shelves)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                cloudShelfMsg.value = e.message ?: "加入云端书架失败"
+                _cloudShelf.value = SfCloudShelfState(error = e.message ?: "加载云端书架失败")
+            }
+        }
+    }
+
+    fun addToCloudShelf(pocketId: String) {
+        if (cloudShelfJob?.isActive == true) return
+        val novelId = cloudShelfBookId ?: return
+        val state = _cloudShelf.value
+        val shelf = state.shelves.firstOrNull { it.id == pocketId } ?: return
+        if (shelf.containsBook == true) return
+        _cloudShelf.value = state.copy(updatingShelfId = pocketId, error = null)
+        cloudShelfJob = viewModelScope.launch {
+            try {
+                val result = session.addToCloudShelf(novelId, pocketId)
+                if (!result.success) {
+                    _cloudShelf.value = state.copy(error = result.message)
+                    return@launch
+                }
+                val shelves = state.shelves.map { if (it.id == pocketId) it.copy(containsBook = true) else it }
+                _cloudShelf.value = state.copy(shelves = shelves, error = null)
+                _cloudShelfMsg.value = result.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _cloudShelf.value = state.copy(error = e.message ?: "更新云端书架失败")
             }
         }
     }

@@ -9,7 +9,8 @@ import com.novelai.assistant.ui.novel.Routes
 
 fun NavGraphBuilder.discoverGraph(
     navController: NavHostController,
-    onOpenReader: (bookId: String, chapterIndex: Int) -> Unit
+    onOpenReader: (bookId: String, chapterIndex: Int) -> Unit,
+    onOpenCloudAccount: () -> Unit = {}
 ) {
     composable(Routes.DISCOVER) {
         DiscoverScreen(
@@ -18,7 +19,8 @@ fun NavGraphBuilder.discoverGraph(
             onOpenFanqie = { navController.navigate(Routes.FANQIE) },
             onOpenNovelBrowse = { navController.navigate(Routes.sfBrowse()) },
             onOpenComics = { navController.navigate(Routes.sfComics()) },
-            onOpenRecommendations = { navController.navigate(Routes.SF_RECOMMENDATIONS) }
+            onOpenRecommendations = { navController.navigate(Routes.SF_RECOMMENDATIONS) },
+            onOpenCloudAccount = onOpenCloudAccount
         )
     }
     composable(Routes.FANQIE) {

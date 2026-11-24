@@ -5,12 +5,16 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.room.Room
+import com.novelai.assistant.data.cloud.CLOUD_MIGRATION_7_8
 import com.novelai.assistant.data.db.BookDao
 import com.novelai.assistant.data.db.BookmarkDao
 import com.novelai.assistant.data.db.CategoryDao
 import com.novelai.assistant.data.db.ChapterDao
 import com.novelai.assistant.data.db.ChapterSummaryDao
 import com.novelai.assistant.data.db.ChatDao
+import com.novelai.assistant.data.db.CreationMessageDao
+import com.novelai.assistant.data.db.CreationProjectDao
+import com.novelai.assistant.data.db.CreationReferenceDao
 import com.novelai.assistant.data.db.NovelDatabase
 import com.novelai.assistant.data.db.OutlineDao
 import com.novelai.assistant.data.db.OutlineDiscussionDao
@@ -19,6 +23,8 @@ import com.novelai.assistant.data.db.SF_MIGRATION_1_2
 import com.novelai.assistant.data.db.SF_MIGRATION_2_3
 import com.novelai.assistant.data.db.SF_MIGRATION_3_4
 import com.novelai.assistant.data.db.SF_MIGRATION_4_5
+import com.novelai.assistant.data.db.SF_MIGRATION_5_6
+import com.novelai.assistant.data.db.SF_MIGRATION_6_7
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
 import com.novelai.assistant.data.sf.KtorSfTransport
 import com.novelai.assistant.data.sf.SfApi
@@ -65,7 +71,15 @@ object AppModule {
     @Singleton
     fun provideDatabase(@ApplicationContext context: Context): NovelDatabase =
         Room.databaseBuilder(context, NovelDatabase::class.java, "novel_ai.db")
-            .addMigrations(SF_MIGRATION_1_2, SF_MIGRATION_2_3, SF_MIGRATION_3_4, SF_MIGRATION_4_5)
+            .addMigrations(
+                SF_MIGRATION_1_2,
+                SF_MIGRATION_2_3,
+                SF_MIGRATION_3_4,
+                SF_MIGRATION_4_5,
+                SF_MIGRATION_5_6,
+                SF_MIGRATION_6_7,
+                CLOUD_MIGRATION_7_8
+            )
             .build()
 
     @Provides
@@ -87,6 +101,9 @@ object AppModule {
     @Provides fun provideChapterSummaryDao(db: NovelDatabase): ChapterSummaryDao = db.chapterSummaryDao()
     @Provides fun provideRagVectorCacheDao(db: NovelDatabase): RagVectorCacheDao = db.ragVectorCacheDao()
     @Provides fun provideBookmarkDao(db: NovelDatabase): BookmarkDao = db.bookmarkDao()
+    @Provides fun provideCreationProjectDao(db: NovelDatabase): CreationProjectDao = db.creationProjectDao()
+    @Provides fun provideCreationMessageDao(db: NovelDatabase): CreationMessageDao = db.creationMessageDao()
+    @Provides fun provideCreationReferenceDao(db: NovelDatabase): CreationReferenceDao = db.creationReferenceDao()
 
     @Provides
     @Singleton
