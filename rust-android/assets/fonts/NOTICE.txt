@@ -1,0 +1,5 @@
+DroidSansFallbackFull.ttf
+Copyright Google Inc.
+Licensed under the Apache License, Version 2.0.
+The face is bundled so the Rust Android client can draw Chinese text
+without a Kotlin or Java text stack.

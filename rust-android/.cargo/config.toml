@@ -1,0 +1,8 @@
+[target.aarch64-linux-android]
+linker = "scripts/aarch64-android-clang.sh"
+
+[target.armv7-linux-androideabi]
+linker = "scripts/armv7-android-clang.sh"
+
+[target.x86_64-linux-android]
+linker = "scripts/x86_64-android-clang.sh"

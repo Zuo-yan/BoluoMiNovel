@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/boluomi-core",
+    "crates/boluomi-app",
+    "crates/boluomi-android",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+version = "1.4.0"
