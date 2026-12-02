@@ -1,5 +1,7 @@
 package com.novelai.assistant.data.cloud
 
+import com.novelai.assistant.data.db.NovelDatabase
+
 import com.novelai.assistant.data.repository.AiConfigRepository
 import com.novelai.assistant.data.repository.ApiProviderConfig
 import com.novelai.assistant.data.repository.ModelRoute
@@ -197,7 +199,8 @@ internal class CloudVault @Inject constructor(
     private val account: CloudAccount,
     private val api: CloudApi,
     private val config: AiConfigRepository,
-    private val secure: SecureStorage
+    private val secure: SecureStorage,
+    private val database: NovelDatabase
 ) {
     private val lock = Mutex()
     private val _state = MutableStateFlow(
@@ -244,6 +247,7 @@ internal class CloudVault @Inject constructor(
                 _state.value = CloudVaultSyncState.SIGNED_OUT
                 return@withLock
             }
+            if (isTransferReviewPending()) return@withLock
             _lastError.value = null
             val autoKey = try {
                 resolveAutoKey(token)
@@ -366,6 +370,7 @@ internal class CloudVault @Inject constructor(
     suspend fun migrateLegacyVault(passphrase: String): String = withContext(Dispatchers.Default) {
         lock.withLock {
             val token = account.token ?: error("请先使用 Google 或 Microsoft 登录")
+            check(!isTransferReviewPending()) { "请先确认同步模型配置和 API Key" }
             val autoKey = resolveAutoKey(token)
             try {
                 val remote = api.vault(token)
@@ -398,6 +403,7 @@ internal class CloudVault @Inject constructor(
     suspend fun resetAndRebuildAuto(): String = withContext(Dispatchers.Default) {
         lock.withLock {
             val token = account.token ?: error("请先使用 Google 或 Microsoft 登录")
+            check(!isTransferReviewPending()) { "请先确认同步模型配置和 API Key" }
             val autoKey = resolveAutoKey(token)
             try {
                 val remote = api.vault(token)
@@ -423,6 +429,10 @@ internal class CloudVault @Inject constructor(
             _state.value = if (account.token == null) CloudVaultSyncState.SIGNED_OUT else CloudVaultSyncState.PENDING
         }
     }
+
+    private suspend fun isTransferReviewPending(): Boolean =
+        database.cloudDao().value(CLOUD_ACCOUNT_SWITCH_REVIEW) == 1L ||
+            database.cloudDao().value(CLOUD_VAULT_TRANSFER_REVIEW) == 1L
 
     private suspend fun resolveAutoKey(token: String): ByteArray {
         val cached = secure.getDecrypted(VAULT_KEY)?.takeIf { it.isNotBlank() }

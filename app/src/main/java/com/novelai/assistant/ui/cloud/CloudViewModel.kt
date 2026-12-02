@@ -5,10 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.cloud.CloudAccount
 import com.novelai.assistant.data.cloud.CloudAvatarStore
+import com.novelai.assistant.data.cloud.CloudPreview
 import com.novelai.assistant.data.cloud.CloudResponseException
 import com.novelai.assistant.data.cloud.CloudSync
 import com.novelai.assistant.data.cloud.CloudVault
 import com.novelai.assistant.data.cloud.CloudWork
+import com.novelai.assistant.data.cloud.cloudProviderDisplayName
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,7 @@ internal class CloudViewModel @Inject constructor(
     val avatars = avatarStore.avatars
     val loginError = account.error
     val hasPendingLogin = account.hasPendingLogin
+    val hasBoundLocalAccount = account.hasBoundLocalAccount
     val syncStatus = sync.status
     val inventory = sync.inventory
     val vaultState = vault.state
@@ -42,6 +45,8 @@ internal class CloudViewModel @Inject constructor(
     val feedback = _feedback.asStateFlow()
     private val _conflicts = MutableStateFlow<List<JsonObject>>(emptyList())
     val conflicts = _conflicts.asStateFlow()
+    private val _switchPreview = MutableStateFlow<CloudPreview?>(null)
+    val switchPreview = _switchPreview.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -49,6 +54,8 @@ internal class CloudViewModel @Inject constructor(
                 sync.loadStatus()
                 if (current != null) {
                     sync.refreshInventory()
+                } else {
+                    account.refreshLocalAccountBinding()
                 }
             }
         }
@@ -58,17 +65,17 @@ internal class CloudViewModel @Inject constructor(
         viewModelScope.launch {
             if (account.hasPendingLogin.value) {
                 if (account.resumePendingLogin()) {
-                    sync.ensureAutoEnabled()
-                    work.schedule()
-                    _feedback.value = "登录成功，已开始自动同步"
+                    finishLoginSync()
                 }
             } else if (account.token != null) {
-                account.refreshProfile()
+                account.refreshProfile(::clearInvalidatedSession)
                 sync.loadStatus()
                 sync.refreshInventory()
                 if (sync.status.value.enabled) {
                     work.schedule()
                 }
+            } else {
+                account.refreshLocalAccountBinding()
             }
         }
     }
@@ -79,15 +86,68 @@ internal class CloudViewModel @Inject constructor(
 
     fun finishBrowserLogin() = action {
         if (account.resumePendingLogin(showWaiting = true)) {
-            sync.ensureAutoEnabled()
-            work.schedule()
-            _feedback.value = "登录成功，已开始自动同步"
+            finishLoginSync()
         }
+    }
+
+    private suspend fun finishLoginSync() {
+        sync.ensureAutoEnabled()
+        if (sync.status.value.enabled) work.schedule()
+        _feedback.value = if (sync.status.value.accountSwitchReview) "登录成功，请先预览同步内容" else "登录成功"
     }
 
     fun selectProfileProvider(provider: String) = action {
         account.selectProfileProvider(provider)
         work.schedule()
+    }
+
+    fun unlinkProvider(provider: String) = action {
+        account.unlinkProvider(provider, ::clearInvalidatedSession)
+        val label = cloudProviderDisplayName(provider)
+        if (account.token != null) {
+            work.schedule()
+            _feedback.value = "已解除 $label 绑定"
+        } else {
+            _feedback.value = "已解除 $label 绑定；因当前登录使用了该身份，请使用剩余已绑定账号重新登录"
+        }
+    }
+
+    private suspend fun clearInvalidatedSession() {
+        work.cancel()
+        sync.resetAutoStateOnLogout()
+        vault.forgetDeviceKey()
+    }
+
+    fun switchCloudAccount() = action {
+        _switchPreview.value = null
+        work.cancel()
+        account.clearLocalAccountBinding {
+            sync.resetForAccountSwitch()
+            vault.forgetDeviceKey()
+        }
+        _feedback.value = "可登录新云账号。本机数据已保留，同步需重新确认。"
+    }
+
+    fun previewAccountSwitchSync() = action {
+        _switchPreview.value = sync.preview()
+    }
+
+    fun dismissAccountSwitchPreview() {
+        _switchPreview.value = null
+    }
+
+    fun confirmAccountSwitchSync() = action {
+        val preview = _switchPreview.value ?: return@action
+        _switchPreview.value = null
+        sync.enable(preview)
+        work.schedule()
+        _feedback.value = "已开启自动同步"
+    }
+
+    fun confirmVaultTransfer() = action {
+        sync.allowVaultTransfer()
+        work.schedule()
+        _feedback.value = "已开启模型配置和 API Key 同步"
     }
 
     fun setAutoSyncEnabled(enabled: Boolean) = action {
@@ -135,6 +195,7 @@ internal class CloudViewModel @Inject constructor(
     }
 
     fun logout() = action {
+        _switchPreview.value = null
         work.cancel()
         sync.resetAutoStateOnLogout()
         vault.forgetDeviceKey()
@@ -150,6 +211,7 @@ internal class CloudViewModel @Inject constructor(
         if (_busy.value) return
         _busy.value = true
         _feedback.value = null
+        account.clearError()
         viewModelScope.launch {
             try {
                 block()

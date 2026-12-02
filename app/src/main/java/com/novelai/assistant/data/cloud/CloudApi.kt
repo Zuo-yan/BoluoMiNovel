@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -23,8 +24,25 @@ internal data class CloudAuthStart(val url: String, val attempt: String? = null)
 @Serializable
 internal data class CloudAuthResult(val status: String, val ticket: String? = null)
 
+internal fun parseCloudErrorCode(rawBody: String?): String? {
+    if (rawBody.isNullOrBlank()) return null
+    return runCatching {
+        val obj = cloudJson.parseToJsonElement(rawBody).jsonObject
+        val primitive = obj["error"] as? JsonPrimitive
+        primitive?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
+
 @Singleton
-internal class CloudApi @Inject constructor() {
+internal class CloudApi private constructor(
+    private val baseUrl: String
+) {
+    @Inject constructor() : this(CLOUD_ORIGIN)
+
+    internal companion object {
+        fun forTesting(baseUrl: String): CloudApi = CloudApi(baseUrl.trimEnd('/'))
+    }
+
     private val client = OkHttpClient.Builder()
         .callTimeout(25, TimeUnit.SECONDS)
         .followRedirects(false)
@@ -62,6 +80,19 @@ internal class CloudApi @Inject constructor() {
 
     suspend fun logout(token: String) { request("/v1/auth/logout", token, "{}") }
 
+    suspend fun unlink(token: String, provider: String): CloudProfile {
+        val body = buildJsonObject { put("provider", provider) }
+        return cloudJson.decodeFromString(
+            request("/v1/auth/unlink", token, body.toString()).decodeToString()
+        )
+    }
+
+    suspend fun submitFeedback(token: String?, payload: CloudFeedbackRequest): CloudFeedbackResponse {
+        return cloudJson.decodeFromString(
+            request("/v1/feedback", token, cloudJson.encodeToString(payload)).decodeToString()
+        )
+    }
+
     suspend fun changes(token: String, after: Long): CloudPage =
         cloudJson.decodeFromString(request("/v1/sync?after=$after", token).decodeToString())
 
@@ -85,13 +116,16 @@ internal class CloudApi @Inject constructor() {
         maxBytes: Long = 3L * 1024 * 1024,
         expectedAccount: String? = null
     ): ByteArray = withContext(Dispatchers.IO) {
-        val builder = Request.Builder().url(CLOUD_ORIGIN + path)
+        val builder = Request.Builder().url(baseUrl + path)
             .header("X-Boluomi-Account-Scope", "1")
         expectedAccount?.let { builder.header("X-Boluomi-Expected-Account", it) }
         token?.let { builder.header("Authorization", "Bearer $it") }
         body?.let { builder.post(it.toRequestBody("application/json".toMediaType())) }
         client.newCall(builder.build()).execute().use { response ->
-            if (!response.isSuccessful) throw CloudResponseException(response.code)
+            if (!response.isSuccessful) {
+                val rawError = runCatching { response.peekBody(16L * 1024L).string() }.getOrNull()
+                throw CloudResponseException(response.code, parseCloudErrorCode(rawError))
+            }
             val source = response.body?.source() ?: return@withContext ByteArray(0)
             if (source.request(maxBytes + 1)) throw IOException("云端响应超过大小限制")
             source.readByteArray()

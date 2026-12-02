@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ColorLens
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
@@ -69,6 +70,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,9 +135,11 @@ fun SettingsScreen(
     val routeModels by viewModel.routeModels.collectAsStateWithLifecycle()
     val loadingRouteModels by viewModel.loadingRouteModels.collectAsStateWithLifecycle()
     val routeModelError by viewModel.routeModelError.collectAsStateWithLifecycle()
+    val feedbackState by viewModel.feedbackState.collectAsStateWithLifecycle()
 
     var routeScene by remember { mutableStateOf<TaskScene?>(null) }
     var confirmResetUsage by remember { mutableStateOf(false) }
+    var showFeedbackSheet by rememberSaveable { mutableStateOf(false) }
 
     // 双栏平板模式下右侧详情当前选中的提供商（null 表示展示液态玻璃与分流概览）
     var selectedProviderId by remember { mutableStateOf<String?>(null) }
@@ -174,6 +178,11 @@ fun SettingsScreen(
         } else {
             onOpenTaskRouting()
         }
+    }
+
+    val openFeedback: () -> Unit = {
+        viewModel.prepareFeedbackSheet()
+        showFeedbackSheet = true
     }
 
     Scaffold(
@@ -218,6 +227,7 @@ fun SettingsScreen(
                             onRequestBatteryWhitelist = {
                                 BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(screenContext)
                             },
+                            onOpenFeedback = openFeedback,
                             contentPadding = PaddingValues(top = 4.dp, bottom = bottomBarContentPadding(20.dp))
                         )
                     },
@@ -301,6 +311,7 @@ fun SettingsScreen(
                         onRequestBatteryWhitelist = {
                             BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(screenContext)
                         },
+                        onOpenFeedback = openFeedback,
                         contentPadding = contentPadding
                     )
                 }
@@ -389,6 +400,25 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showFeedbackSheet) {
+        FeedbackSheet(
+            state = feedbackState,
+            onCategoryChange = viewModel::setFeedbackCategory,
+            onContentChange = viewModel::setFeedbackContent,
+            onContactChange = viewModel::setFeedbackContact,
+            onIncludeDeviceInfoChange = viewModel::setFeedbackIncludeDeviceInfo,
+            onSubmit = viewModel::submitFeedback,
+            onWriteAnother = viewModel::resetFeedbackAfterSuccess,
+            onDismiss = {
+                val shouldReset = feedbackState.submittedId != null
+                showFeedbackSheet = false
+                if (shouldReset) {
+                    viewModel.resetFeedbackAfterSuccess()
+                }
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -415,6 +445,7 @@ private fun SettingsListPane(
     onSetAppTheme: (AppThemeMode) -> Unit,
     onSetAppAccentColor: (AppAccentColor) -> Unit,
     onRequestBatteryWhitelist: () -> Unit,
+    onOpenFeedback: () -> Unit,
     contentPadding: PaddingValues
 ) {
     val haptics = LocalHapticFeedback.current
@@ -430,7 +461,17 @@ private fun SettingsListPane(
         ) {
             LargeTitleHeader(
                 title = "设置",
-                horizontalPadding = 0.dp
+                horizontalPadding = 0.dp,
+                actions = {
+                    GlassCapsuleButton(
+                        text = "反馈 Bug 和建议",
+                        icon = Icons.Rounded.Feedback,
+                        onClick = onOpenFeedback,
+                        filled = false,
+                        height = 36.dp,
+                        modifier = Modifier.padding(bottom = 2.dp)
+                    )
+                }
             )
 
             SettingsCloudAccountHeader(onOpenCloudAccount)
@@ -817,8 +858,26 @@ private fun SettingsListPane(
 
             GlassSectionCard(
                 title = "关于",
-                footer = "菠萝蜜小说 v${BuildConfig.VERSION_NAME} · 菠萝包阅读 + AI 伴读续写 · 隐私数据仅存本机"
+                footer = "菠萝蜜小说 v${BuildConfig.VERSION_NAME} · 菠萝包阅读、AI 伴读与可选云同步"
             ) {
+                SettingRow(
+                    title = "反馈 Bug 和建议",
+                    subtitle = "提交 Bug、功能建议或联系开发者",
+                    icon = Icons.Rounded.Feedback,
+                    onClick = onOpenFeedback,
+                    trailing = {
+                        Icon(
+                            Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    Modifier.padding(start = 52.dp),
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
                 SettingRow(
                     title = "手势提示",
                     subtitle = "阅读页点按中间唤出菜单；长按段落「划线即问」",

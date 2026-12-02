@@ -28,6 +28,12 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 
 func router(a *authService, fingerprints []string) http.Handler {
+	if a.authLimiter == nil {
+		a.authLimiter = newAuthStartLimiter()
+	}
+	if a.feedback == nil {
+		a.feedback = newFeedbackService(a.db, a, a.http)
+	}
 	m := http.NewServeMux()
 	m.HandleFunc("GET /live", func(w http.ResponseWriter, r *http.Request) {
 		if a.db.PingContext(r.Context()) != nil {
@@ -48,8 +54,10 @@ func router(a *authService, fingerprints []string) http.Handler {
 	m.HandleFunc("GET /oauth/{provider}/callback", a.callback)
 	m.HandleFunc("POST /v1/auth/exchange", a.exchange)
 	m.HandleFunc("POST /v1/auth/logout", a.required(a.logout))
+	m.HandleFunc("POST /v1/auth/unlink", a.required(a.unlink))
 	m.HandleFunc("GET /v1/me", a.required(a.me))
 	m.HandleFunc("GET /v1/avatar", a.required(a.photo))
+	m.HandleFunc("POST /v1/feedback", a.feedback.handleSubmit)
 	m.HandleFunc("GET /v1/vault/key", a.required(func(w http.ResponseWriter, r *http.Request, session accountSession) {
 		key, err := (accountStore{a.db, session.accountID}).vaultKey(r.Context())
 		if err != nil {
@@ -110,7 +118,7 @@ func router(a *authService, fingerprints []string) http.Handler {
 			w.WriteHeader(204)
 		}
 	}))
-	slots := make(chan struct{}, 16)
+	slots := make(chan struct{}, 64)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -161,6 +169,8 @@ func main() {
 	if err != nil {
 		log.Fatal("OAuth configuration unavailable")
 	}
+	a.feedback = newFeedbackService(db, a, a.http)
+	go periodicCleanup(a)
 	go dailyBackup(db, filepath.Join(filepath.Dir(path), "backups"))
 	addr := os.Getenv("NOVEL_LISTEN")
 	if addr == "" {
@@ -170,6 +180,14 @@ func main() {
 		ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192}
 	log.Printf("cloud service listening on %s", addr)
 	log.Fatal(server.ListenAndServe())
+}
+
+func periodicCleanup(a *authService) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.cleanupExpired()
+	}
 }
 
 func dailyBackup(db *sql.DB, dir string) {

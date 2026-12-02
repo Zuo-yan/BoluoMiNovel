@@ -11,6 +11,8 @@ import com.novelai.assistant.data.security.SecureStorage
 import com.novelai.assistant.di.ApplicationScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,12 +23,36 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
+
+internal fun mapCloudErrorMessage(status: Int, code: String? = null): String = when (code) {
+    "unsupported_tenant" -> "目前仅支持 Microsoft 个人账号，暂不支持学校或企业工作账号"
+    "identity_already_linked" -> "该 Google / Microsoft 账号已关联了另一个云同步空间，无法重复绑定"
+    "account_mismatch" -> "与本机当前关联的云账号不一致"
+    "registration_closed" -> "当前云同步暂未开放新账号注册"
+    "last_identity" -> "至少需保留一种登录方式，无法解绑最后一个身份"
+    "client_update_required" -> "请更新菠萝蜜小说后再使用此云账号"
+    "session_required" -> "登录凭证已过期，请重新使用 Google 或 Microsoft 登录"
+    "oauth_failed" -> "第三方授权未完成，请重试"
+    "rate_limited", "try_later" -> "请求过于频繁，请稍后再试"
+    else -> when (status) {
+        401 -> "登录凭证已过期，请重新使用 Google 或 Microsoft 登录"
+        403 -> "授权未完成，或所选身份已属于其他云账号"
+        409 -> "云端数据已更新，正在自动重试"
+        410 -> "这次授权已过期，请重新登录"
+        426 -> "请更新菠萝蜜小说后再使用此云账号"
+        428 -> "这个登录方式尚未绑定，请先登录现有云账号"
+        429 -> "请求过于频繁，请稍后再试"
+        507 -> "云端存储空间已满"
+        else -> "云服务暂时无法完成请求（HTTP $status）"
+    }
+}
 
 @Serializable
 private data class CloudSession(
@@ -47,18 +73,61 @@ internal data class ResolvedCloudProfile(
     val availableProfiles: Map<String, CloudIdentityProfile>
 )
 
+internal interface CloudCredentialStore {
+    fun getDecrypted(key: String): String?
+    fun putEncrypted(key: String, plainText: String)
+    fun containsEncrypted(key: String): Boolean
+}
+
+internal interface CloudProfilePreferenceStore {
+    val preferredProvider: Flow<String?>
+    suspend fun currentPreferredProvider(): String?
+    suspend fun setPreferredProvider(provider: String?)
+}
+
+internal interface CloudSyncHistoryChecker {
+    suspend fun hasSyncHistory(): Boolean
+}
+
+private class SecureCloudCredentialStore(private val secure: SecureStorage) : CloudCredentialStore {
+    override fun getDecrypted(key: String): String? = secure.getDecrypted(key)
+    override fun putEncrypted(key: String, plainText: String) = secure.putEncrypted(key, plainText)
+    override fun containsEncrypted(key: String): Boolean = secure.containsEncrypted(key)
+}
+
+private class DataStoreCloudProfilePreferenceStore(
+    private val store: DataStore<Preferences>
+) : CloudProfilePreferenceStore {
+    private val key = stringPreferencesKey("cloud_profile_provider")
+    override val preferredProvider: Flow<String?> = store.data.map { it[key] }
+    override suspend fun currentPreferredProvider(): String? = store.data.first()[key]
+    override suspend fun setPreferredProvider(provider: String?) {
+        store.edit { prefs ->
+            if (provider == null) prefs.remove(key) else prefs[key] = provider
+        }
+    }
+}
+
+private class DatabaseCloudSyncHistoryChecker(
+    private val database: NovelDatabase
+) : CloudSyncHistoryChecker {
+    override suspend fun hasSyncHistory(): Boolean =
+        database.cloudDao().hasSyncHistory(listOf(CLOUD_ACCOUNT_SWITCH_REVIEW, CLOUD_VAULT_TRANSFER_REVIEW))
+}
+
 internal fun resolveCloudProfile(
     profile: CloudProfile?,
     cachedProfiles: Map<String, CloudIdentityProfile>,
     preferredProvider: String?
 ): ResolvedCloudProfile? {
     if (profile == null) return null
+    val activeLinked = (profile.linked + profile.provider).distinct()
     val merged = linkedMapOf<String, CloudIdentityProfile>()
-    merged.putAll(cachedProfiles)
-    profile.profiles.forEach { merged[it.provider] = it }
+    cachedProfiles.filterKeys { it in activeLinked }.forEach { (k, v) -> merged[k] = v }
+    profile.profiles.filter { it.provider in activeLinked }.forEach { merged[it.provider] = it }
     merged[profile.provider] = CloudIdentityProfile(profile.provider, profile.name, profile.avatar)
 
-    val linked = (profile.linked + merged.keys + profile.provider).distinct()
+    val linked = (activeLinked + merged.keys).distinct()
     val preferred = preferredProvider?.takeIf { it.isNotBlank() && it in linked }
     val displayProvider = preferred ?: profile.provider
     val selected = merged[displayProvider]
@@ -75,15 +144,29 @@ internal fun resolveCloudProfile(
 }
 
 @Singleton
-internal class CloudAccount @Inject constructor(
-    private val secure: SecureStorage,
+internal class CloudAccount internal constructor(
+    private val secure: CloudCredentialStore,
+    private val profilePrefs: CloudProfilePreferenceStore,
+    private val historyChecker: CloudSyncHistoryChecker,
     private val api: CloudApi,
-    private val store: DataStore<Preferences>,
-    private val database: NovelDatabase,
-    @ApplicationScope private val scope: CoroutineScope
+    private val scope: CoroutineScope
 ) {
+    @Inject
+    constructor(
+        secure: SecureStorage,
+        api: CloudApi,
+        store: DataStore<Preferences>,
+        database: NovelDatabase,
+        @ApplicationScope scope: CoroutineScope
+    ) : this(
+        secure = SecureCloudCredentialStore(secure),
+        profilePrefs = DataStoreCloudProfilePreferenceStore(store),
+        historyChecker = DatabaseCloudSyncHistoryChecker(database),
+        api = api,
+        scope = scope
+    )
+
     private val lock = Mutex()
-    private val profileProviderKey = stringPreferencesKey("cloud_profile_provider")
     @Volatile private var session = secure.getDecrypted(SESSION)?.let {
         runCatching { cloudJson.decodeFromString<CloudSession>(it) }.getOrNull()
     }
@@ -98,9 +181,17 @@ internal class CloudAccount @Inject constructor(
     }
     private val _hasPendingLogin = MutableStateFlow(pending?.attempt != null || pending?.exchangedToken != null)
     val hasPendingLogin = _hasPendingLogin.asStateFlow()
+    private val _hasBoundLocalAccount = MutableStateFlow(
+        session != null || secure.containsEncrypted(LOCAL_ACCOUNT)
+    )
+    val hasBoundLocalAccount = _hasBoundLocalAccount.asStateFlow()
     val token: String? get() = session?.token
 
-    private val preferredProfileProvider = store.data.map { it[profileProviderKey] }
+    fun clearError() {
+        _error.value = null
+    }
+
+    private val preferredProfileProvider = profilePrefs.preferredProvider
     val activeProfile: StateFlow<ResolvedCloudProfile?> = combine(
         _sessionState,
         preferredProfileProvider
@@ -125,9 +216,9 @@ internal class CloudAccount @Inject constructor(
         val linkToken = if (link) token ?: error("请先使用 Google 或 Microsoft 登录") else null
         if (link) {
             val currentProvider = session?.profile?.provider
-            val existingPreference = store.data.first()[profileProviderKey]
+            val existingPreference = profilePrefs.currentPreferredProvider()
             if (existingPreference.isNullOrBlank() && !currentProvider.isNullOrBlank()) {
-                store.edit { it[profileProviderKey] = currentProvider }
+                profilePrefs.setPreferredProvider(currentProvider)
             }
         }
         val verifier = base64(ByteArray(32).also(SecureRandom()::nextBytes))
@@ -148,23 +239,103 @@ internal class CloudAccount @Inject constructor(
         require(provider == "google" || provider == "microsoft") { "个人资料来源无效" }
         val linked = activeProfile.value?.linked.orEmpty()
         require(provider in linked) { "该登录方式尚未绑定" }
-        store.edit { it[profileProviderKey] = provider }
+        profilePrefs.setPreferredProvider(provider)
     }
 
-    suspend fun refreshProfile() = lock.withLock {
+    suspend fun unlinkProvider(provider: String, onSessionInvalidated: suspend () -> Unit = {}): CloudProfile = lock.withLock {
+        _error.value = null
+        require(provider == "google" || provider == "microsoft") { "登录方式无效" }
+        val current = session ?: error("请先使用 Google 或 Microsoft 登录")
+        // A confirmed unlink may commit remotely even if the screen leaves before the response.
+        // Keep the request and its local cleanup together until the request completes.
+        withContext(NonCancellable) {
+            val fresh = try {
+                api.unlink(current.token, provider)
+            } catch (error: CloudResponseException) {
+                _error.value = mapCloudErrorMessage(error.status, error.code)
+                throw error
+            }
+            val activeLinked = (fresh.linked + fresh.profiles.map { it.provider } + fresh.provider).distinct()
+            if (current.profile.provider == provider) {
+                clearSessionOnlyLocked()
+                onSessionInvalidated()
+            } else {
+                val filteredCache = current.cachedProfiles.filterKeys { it != provider && it in activeLinked }
+                saveSession(current.token, fresh, filteredCache)
+            }
+            try {
+                val currentPreferred = profilePrefs.currentPreferredProvider()
+                if (currentPreferred == provider || (currentPreferred != null && currentPreferred !in activeLinked)) {
+                    val fallbackProvider = activeLinked.firstOrNull { it != provider } ?: fresh.provider
+                    profilePrefs.setPreferredProvider(fallbackProvider)
+                }
+            } catch (_: Exception) {
+                // Display preference is best-effort once the authoritative binding changed.
+            }
+            fresh
+        }
+    }
+
+    suspend fun refreshLocalAccountBinding(): Boolean = lock.withLock {
+        refreshLocalAccountBindingLocked()
+    }
+
+    suspend fun clearLocalAccountBinding(resetSyncState: suspend () -> Unit) = lock.withLock {
+        val current = token
+        // 1. 先立即使内存与磁盘上的 session 和 pending 登录失效，阻断在途同步与回调写回
+        clearSessionOnlyLocked()
+        storePending(null)
+        _error.value = null
+        // 2. 在 NonCancellable 中彻底清理 4 张同步表与 Vault 密钥；若清理失败则保留 LOCAL_ACCOUNT 防止旧密钥被新账号复用
+        // 3. 清理完毕后紧贴着清除 LOCAL_ACCOUNT 与内存绑定标志并清空偏好，确保状态更新原子一致
+        withContext(NonCancellable) {
+            resetSyncState()
+            secure.putEncrypted(LOCAL_ACCOUNT, "")
+            _hasBoundLocalAccount.value = false
+            clearPreferredProviderSafely()
+            refreshLocalAccountBindingLocked()
+        }
+        if (current != null) {
+            revoke(current)
+        }
+    }
+
+    suspend fun refreshProfile(onSessionInvalidated: suspend () -> Unit = {}) = lock.withLock {
         val current = session ?: return@withLock
         val fresh = try {
             api.profile(current.token)
         } catch (error: CancellationException) {
             throw error
         } catch (error: CloudResponseException) {
-            if (error.status == 401) _error.value = error.message
+            if (error.status == 401) {
+                withContext(NonCancellable) {
+                    clearSessionOnlyLocked()
+                    _error.value = mapCloudErrorMessage(error.status, error.code)
+                    onSessionInvalidated()
+                }
+            }
             return@withLock
         } catch (_: Exception) {
             return@withLock
         }
         if (fresh.accountId == current.profile.accountId) {
             saveSession(current.token, fresh, current.cachedProfiles)
+            val activeLinked = (fresh.linked + fresh.profiles.map { it.provider } + fresh.provider).distinct()
+            val preferred = try {
+                profilePrefs.currentPreferredProvider()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (preferred != null && preferred !in activeLinked) {
+                try {
+                    profilePrefs.setPreferredProvider(fresh.provider)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
         } else {
             _error.value = ACCOUNT_MISMATCH
         }
@@ -179,6 +350,9 @@ internal class CloudAccount @Inject constructor(
             true
         } catch (error: CancellationException) {
             throw error
+        } catch (error: CloudResponseException) {
+            _error.value = mapCloudErrorMessage(error.status, error.code)
+            false
         } catch (error: Exception) {
             _error.value = if (_hasPendingLogin.value) "回跳未完成，请在 App 内检查登录结果"
             else error.message ?: "登录未完成，请重试"
@@ -208,11 +382,8 @@ internal class CloudAccount @Inject constructor(
         } catch (error: CloudResponseException) {
             if (error.status == 410 || error.status == 403 || error.status == 401) {
                 storePending(null)
-                _error.value = if (error.status == 410) "这次授权已过期，请重新登录"
-                else "授权未完成。请使用本机原有账号登录，并确认绑定的身份未被其他云账号使用。"
-            } else {
-                _error.value = error.message
             }
+            _error.value = mapCloudErrorMessage(error.status, error.code)
             false
         } catch (_: Exception) {
             _error.value = "暂时无法核对登录结果，请稍后再试"
@@ -236,6 +407,7 @@ internal class CloudAccount @Inject constructor(
         check(fresh.accountId == LEGACY_CLOUD_ACCOUNT || validToken(fresh.accountId)) { "云账号标识无效" }
         // Persist ownership before publishing the token to background sync. Logout retains local data and ownership.
         secure.putEncrypted(LOCAL_ACCOUNT, fresh.accountId)
+        _hasBoundLocalAccount.value = true
         saveSession(newToken, fresh, session?.cachedProfiles.orEmpty())
         storePending(null)
         _error.value = null
@@ -244,11 +416,39 @@ internal class CloudAccount @Inject constructor(
         }
     }
 
+    private suspend fun refreshLocalAccountBindingLocked(): Boolean {
+        val bound = try {
+            localAccountId() != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            session != null || secure.containsEncrypted(LOCAL_ACCOUNT)
+        }
+        _hasBoundLocalAccount.value = bound
+        return bound
+    }
+
     private suspend fun localAccountId(): String? {
         secure.getDecrypted(LOCAL_ACCOUNT)?.let { return it }
         check(!secure.containsEncrypted(LOCAL_ACCOUNT)) { "无法读取本机云账号归属" }
         session?.profile?.let { return it.accountId }
-        return if (database.cloudDao().hasSyncHistory()) LEGACY_CLOUD_ACCOUNT else null
+        return if (historyChecker.hasSyncHistory()) LEGACY_CLOUD_ACCOUNT else null
+    }
+
+    private fun clearSessionOnlyLocked() {
+        secure.putEncrypted(SESSION, "")
+        session = null
+        _sessionState.value = null
+        _state.value = null
+    }
+
+    private suspend fun clearPreferredProviderSafely() {
+        try {
+            profilePrefs.setPreferredProvider(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     private fun saveSession(
@@ -256,9 +456,10 @@ internal class CloudAccount @Inject constructor(
         freshProfile: CloudProfile,
         existingCache: Map<String, CloudIdentityProfile>
     ) {
+        val activeLinked = (freshProfile.linked + freshProfile.provider).distinct()
         val merged = linkedMapOf<String, CloudIdentityProfile>()
-        merged.putAll(existingCache)
-        freshProfile.profiles.forEach { merged[it.provider] = it }
+        existingCache.filterKeys { it in activeLinked }.forEach { (k, v) -> merged[k] = v }
+        freshProfile.profiles.filter { it.provider in activeLinked }.forEach { merged[it.provider] = it }
         merged[freshProfile.provider] = CloudIdentityProfile(
             provider = freshProfile.provider,
             name = freshProfile.name,
@@ -279,13 +480,11 @@ internal class CloudAccount @Inject constructor(
 
     suspend fun logout() = lock.withLock {
         val current = token
-        secure.putEncrypted(SESSION, "")
-        session = null
-        _sessionState.value = null
+        clearSessionOnlyLocked()
         storePending(null)
-        _state.value = null
         _error.value = null
-        runCatching { store.edit { it.remove(profileProviderKey) } }
+        clearPreferredProviderSafely()
+        refreshLocalAccountBindingLocked()
         if (current != null) {
             revoke(current)
         }
@@ -301,10 +500,24 @@ internal class CloudAccount @Inject constructor(
 
     private fun base64(data: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(data)
 
-    private companion object {
+    internal companion object {
         const val SESSION = "novel_cloud_session"
         const val ATTEMPT = "novel_cloud_login_proof"
         const val LOCAL_ACCOUNT = "novel_cloud_local_account"
-        const val ACCOUNT_MISMATCH = "此安装已关联其他云账号。请使用原账号，或在另一个设备上登录。"
+        const val ACCOUNT_MISMATCH = "与本机当前关联的云账号不一致"
+
+        fun forTesting(
+            credentials: CloudCredentialStore,
+            profilePrefs: CloudProfilePreferenceStore,
+            historyChecker: CloudSyncHistoryChecker,
+            api: CloudApi,
+            scope: CoroutineScope
+        ): CloudAccount = CloudAccount(
+            secure = credentials,
+            profilePrefs = profilePrefs,
+            historyChecker = historyChecker,
+            api = api,
+            scope = scope
+        )
     }
 }

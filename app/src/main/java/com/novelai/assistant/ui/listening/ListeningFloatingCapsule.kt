@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,7 +91,9 @@ import com.novelai.assistant.ui.components.bottomBarContentPadding
 import com.novelai.assistant.ui.components.navigationRailContentStartPadding
 import com.novelai.assistant.ui.theme.NovelColors
 import dev.chrisbanes.haze.HazeState
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * App 内贴边吸附统一「灵动单胶囊」：
@@ -175,22 +178,81 @@ fun ListeningFloatingCapsule(
 
             val marginPx = with(density) { 12.dp.toPx() }
             val railClearancePx = with(density) { railStartClearanceDp.toPx() }
-            val minXPx = (railClearancePx + marginPx).coerceAtMost((screenWidthPx - capsuleWidthPx - marginPx).coerceAtLeast(marginPx))
-            val maxXPx = (screenWidthPx - capsuleWidthPx - marginPx).coerceAtLeast(minXPx)
-
-            val minYPx = with(density) { maxOf(statusTopDp + 12.dp, 52.dp).toPx() }
-            val maxYPx = (screenHeightPx - capsuleHeightPx - with(density) { bottomClearanceDp.toPx() })
-                .coerceAtLeast(minYPx)
+            val minTopPx = with(density) { maxOf(statusTopDp + 12.dp, 52.dp).toPx() }
+            val bottomClearancePx = with(density) { bottomClearanceDp.toPx() }
+            val bounds = computeCapsuleBounds(
+                screenWidthPx = screenWidthPx,
+                screenHeightPx = screenHeightPx,
+                capsuleWidthPx = capsuleWidthPx,
+                capsuleHeightPx = capsuleHeightPx,
+                marginPx = marginPx,
+                railClearancePx = railClearancePx,
+                minTopPx = minTopPx,
+                bottomClearancePx = bottomClearancePx
+            )
+            val minXPx = bounds.minX
+            val maxXPx = bounds.maxX
+            val minYPx = bounds.minY
+            val maxYPx = bounds.maxY
 
             var isDragging by remember { mutableStateOf(false) }
-            var offsetX by remember { mutableFloatStateOf(minXPx + (maxXPx - minXPx) * positionFrac.first) }
-            var offsetY by remember { mutableFloatStateOf(minYPx + (maxYPx - minYPx) * positionFrac.second) }
+            var pendingSaveTarget by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+            var awaitingIntermediateBeforeTarget by remember { mutableStateOf(false) }
+            val initialOffset = remember {
+                offsetForCapsuleFraction(
+                    xFrac = positionFrac.first,
+                    yFrac = positionFrac.second,
+                    minX = minXPx,
+                    maxX = maxXPx,
+                    minY = minYPx,
+                    maxY = maxYPx
+                )
+            }
+            var offsetX by remember { mutableFloatStateOf(initialOffset.x) }
+            var offsetY by remember { mutableFloatStateOf(initialOffset.y) }
 
-            // 监听持久化坐标与屏幕/导航轨避让边界变化
-            LaunchedEffect(positionFrac, minXPx, maxXPx, minYPx, maxYPx) {
+            // 兜底超时清理：防止 DataStore 合并/丢弃回写时 pendingSaveTarget 与中间态标记长期滞留
+            LaunchedEffect(pendingSaveTarget, awaitingIntermediateBeforeTarget) {
+                if (pendingSaveTarget != null) {
+                    delay(1500)
+                    pendingSaveTarget = null
+                    awaitingIntermediateBeforeTarget = false
+                }
+            }
+
+            // 监听持久化坐标与屏幕/导航轨避让边界变化；仅当跨过预期中间态且容差匹配时才清除 pendingSaveTarget
+            LaunchedEffect(
+                positionFrac,
+                minXPx,
+                maxXPx,
+                minYPx,
+                maxYPx,
+                isDragging,
+                pendingSaveTarget,
+                awaitingIntermediateBeforeTarget
+            ) {
                 if (!isDragging) {
-                    offsetX = (minXPx + (maxXPx - minXPx) * positionFrac.first).coerceIn(minXPx, maxXPx)
-                    offsetY = (minYPx + (maxYPx - minYPx) * positionFrac.second).coerceIn(minYPx, maxYPx)
+                    val state = resolveEffectiveCapsuleFraction(
+                        positionFrac = positionFrac,
+                        pendingSaveTarget = pendingSaveTarget,
+                        awaitingIntermediateBeforeTarget = awaitingIntermediateBeforeTarget
+                    )
+                    if (state.nextPendingTarget != pendingSaveTarget) {
+                        pendingSaveTarget = state.nextPendingTarget
+                    }
+                    if (state.nextAwaitingIntermediate != awaitingIntermediateBeforeTarget) {
+                        awaitingIntermediateBeforeTarget = state.nextAwaitingIntermediate
+                    }
+                    val resolved = offsetForCapsuleFraction(
+                        xFrac = state.effectiveFrac.first,
+                        yFrac = state.effectiveFrac.second,
+                        minX = minXPx,
+                        maxX = maxXPx,
+                        minY = minYPx,
+                        maxY = maxYPx
+                    )
+                    offsetX = resolved.x
+                    offsetY = resolved.y
                 }
             }
 
@@ -238,257 +300,328 @@ fun ListeningFloatingCapsule(
             val capsuleShape = RoundedCornerShape(if (isDualMode) 28.dp else 26.dp)
             val capsuleInteractionSource = remember { MutableInteractionSource() }
 
-            // 背景、描边和内容共用胶囊的拖动与缩放变换。
-            LiquidGlassBox(
+            // 用 rememberUpdatedState 持有动态边界与回调，确保外层 pointerInput(Unit) 永不重启或被内部分支销毁
+            val currentMinX by rememberUpdatedState(minXPx)
+            val currentMaxX by rememberUpdatedState(maxXPx)
+            val currentMinY by rememberUpdatedState(minYPx)
+            val currentMaxY by rememberUpdatedState(maxYPx)
+            val currentCapsuleWidth by rememberUpdatedState(capsuleWidthPx)
+            val currentPositionFrac by rememberUpdatedState(positionFrac)
+            val currentAnimatedX by rememberUpdatedState(animatedX)
+            val currentAnimatedY by rememberUpdatedState(animatedY)
+            val currentOnSavePosition by rememberUpdatedState(onSavePosition)
+            val currentIsDualMode by rememberUpdatedState(isDualMode)
+            val currentActiveGen by rememberUpdatedState(activeGen)
+            val currentShowTts by rememberUpdatedState(showTts)
+            val currentOnOpenListening by rememberUpdatedState(onOpenListening)
+            val currentOnOpenGeneration by rememberUpdatedState(onOpenGeneration)
+            val currentHaptics by rememberUpdatedState(haptics)
+
+            // 稳定宿主 Box 承担位置、缩放、拖动与点击手势；内部 LiquidGlassBox 保持固定 backdropPolicy，
+            // 避免拖动时销毁重建 HnVisualEffectLayout 导致手势协程中断或画面闪烁。
+            Box(
                 modifier = Modifier
                     .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
                     .width(capsuleWidthDp)
                     .height(capsuleHeightDp)
-                    .graphicsLayer {
-                        scaleX = dragScale
-                        scaleY = dragScale
-                    }
-                    .pointerInput(minXPx, maxXPx, minYPx, maxYPx, capsuleWidthPx) {
-                        detectDragGestures(
-                            onDragStart = {
-                                isDragging = true
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                offsetX = (offsetX + dragAmount.x).coerceIn(minXPx, maxXPx)
-                                offsetY = (offsetY + dragAmount.y).coerceIn(minYPx, maxYPx)
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                val availableCenterX = (minXPx + maxXPx + capsuleWidthPx) / 2f
-                                val capsuleCenterX = offsetX + capsuleWidthPx / 2f
-                                val snapToLeft = capsuleCenterX < availableCenterX
-                                val targetX = if (snapToLeft) minXPx else maxXPx
-                                offsetX = targetX
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-
-                                val xFrac = if (snapToLeft) 0f else 1f
-                                val yRange = (maxYPx - minYPx).coerceAtLeast(1f)
-                                val yFrac = ((offsetY - minYPx) / yRange).coerceIn(0f, 1f)
-                                onSavePosition(xFrac, yFrac)
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                val availableCenterX = (minXPx + maxXPx + capsuleWidthPx) / 2f
-                                val snapToLeft = (offsetX + capsuleWidthPx / 2f) < availableCenterX
-                                offsetX = if (snapToLeft) minXPx else maxXPx
-                            }
-                        )
-                    }
                     .clickable(
                         interactionSource = capsuleInteractionSource,
                         indication = null
                     ) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        currentHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val gen = currentActiveGen
                         when {
-                            isDualMode -> showDualSheet = true
-                            activeGen != null && !showTts -> onOpenGeneration(activeGen)
-                            else -> onOpenListening()
+                            currentIsDualMode -> showDualSheet = true
+                            gen != null && !currentShowTts -> currentOnOpenGeneration(gen)
+                            else -> currentOnOpenListening()
                         }
-                    },
-                state = hazeState,
-                cornerRadius = if (isDualMode) 28.dp else 26.dp,
-                shape = capsuleShape,
-                widgetSize = GlassWidgetSize.SMALL,
-                sceneType = GlassSceneType.IMMERSIVE,
-                interactive = true,
-                transparencyLevel = 0.96f,
-                showShadow = false,
-                tint = if (isDark) {
-                    Color(0xFF181A24).copy(alpha = 0.24f)
-                } else {
-                    Color(0xFFF6F7FB).copy(alpha = 0.30f)
-                },
-                shadowElevation = 0.dp,
-                borderWidth = 0.dp,
-                blurRadius = if (isDragging) 14.dp else 20.dp,
-                isDarkBackdrop = isDark,
-                backdropPolicy = if (isDragging) {
-                    GlassBackdropPolicy.COMPOSE_LIVE_BLUR
-                } else {
-                    GlassBackdropPolicy.AUTO
-                }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .border(
-                            width = if (isDragging) 1.1.dp else 0.8.dp,
-                            brush = rimBrush,
-                            shape = capsuleShape
+                    }
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                isDragging = true
+                                val startClamped = clampCapsuleOffset(
+                                    x = currentAnimatedX,
+                                    y = currentAnimatedY,
+                                    minX = currentMinX,
+                                    maxX = currentMaxX,
+                                    minY = currentMinY,
+                                    maxY = currentMaxY
+                                )
+                                offsetX = startClamped.x
+                                offsetY = startClamped.y
+                                currentHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val next = clampCapsuleOffset(
+                                    x = offsetX + dragAmount.x,
+                                    y = offsetY + dragAmount.y,
+                                    minX = currentMinX,
+                                    maxX = currentMaxX,
+                                    minY = currentMinY,
+                                    maxY = currentMaxY
+                                )
+                                offsetX = next.x
+                                offsetY = next.y
+                            },
+                            onDragEnd = {
+                                val fallbackFrac = resolveDragEndFallbackFraction(
+                                    pendingSaveTarget = pendingSaveTarget,
+                                    confirmedPositionFrac = currentPositionFrac
+                                )
+                                val resolved = resolveCapsuleDragEnd(
+                                    x = offsetX,
+                                    y = offsetY,
+                                    minX = currentMinX,
+                                    maxX = currentMaxX,
+                                    minY = currentMinY,
+                                    maxY = currentMaxY,
+                                    capsuleWidth = currentCapsuleWidth,
+                                    fallbackXFrac = fallbackFrac.first,
+                                    fallbackYFrac = fallbackFrac.second
+                                )
+                                val newTarget = resolved.xFrac to resolved.yFrac
+                                awaitingIntermediateBeforeTarget = shouldAwaitIntermediateBeforeTarget(
+                                    previousPendingTarget = pendingSaveTarget,
+                                    newTarget = newTarget,
+                                    confirmedPositionFrac = currentPositionFrac
+                                )
+                                pendingSaveTarget = newTarget
+                                isDragging = false
+                                offsetX = resolved.targetX
+                                offsetY = resolved.targetY
+                                currentHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnSavePosition(resolved.xFrac, resolved.yFrac)
+                            },
+                            onDragCancel = {
+                                val restoreFrac = resolveDragEndFallbackFraction(
+                                    pendingSaveTarget = pendingSaveTarget,
+                                    confirmedPositionFrac = currentPositionFrac
+                                )
+                                isDragging = false
+                                val restored = offsetForCapsuleFraction(
+                                    xFrac = restoreFrac.first,
+                                    yFrac = restoreFrac.second,
+                                    minX = currentMinX,
+                                    maxX = currentMaxX,
+                                    minY = currentMinY,
+                                    maxY = currentMaxY
+                                )
+                                offsetX = restored.x
+                                offsetY = restored.y
+                            }
                         )
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 8.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    }
+                    .graphicsLayer {
+                        scaleX = dragScale
+                        scaleY = dragScale
+                    }
+            ) {
+                LiquidGlassBox(
+                    modifier = Modifier.fillMaxSize(),
+                    state = hazeState,
+                    cornerRadius = if (isDualMode) 28.dp else 26.dp,
+                    shape = capsuleShape,
+                    widgetSize = GlassWidgetSize.SMALL,
+                    sceneType = GlassSceneType.IMMERSIVE,
+                    interactive = true,
+                    transparencyLevel = 0.96f,
+                    showShadow = false,
+                    tint = if (isDark) {
+                        Color(0xFF181A24).copy(alpha = 0.24f)
+                    } else {
+                        Color(0xFFF6F7FB).copy(alpha = 0.30f)
+                    },
+                    shadowElevation = 0.dp,
+                    borderWidth = 0.dp,
+                    blurRadius = 20.dp,
+                    isDarkBackdrop = isDark,
+                    backdropPolicy = GlassBackdropPolicy.AUTO
                 ) {
-                    val badgeIcon = when {
-                        showTts -> Icons.Rounded.Headphones
-                        activeGen?.status == GenerationTaskStatus.COMPLETED -> Icons.Rounded.CheckCircle
-                        activeGen?.status == GenerationTaskStatus.FAILED -> Icons.Rounded.ErrorOutline
-                        else -> Icons.Rounded.AutoAwesome
-                    }
-                    val badgeTint = when {
-                        !showTts && activeGen?.status == GenerationTaskStatus.FAILED -> MaterialTheme.colorScheme.error
-                        !showTts && activeGen?.isRunning == true -> accentInk.copy(alpha = pulseAlpha)
-                        else -> accentInk
-                    }
-
-                    // 左侧图标徽章（双态运行时角落叠加脉冲指示点）
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(accentInk.copy(alpha = if (isDark) 0.22f else 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            badgeIcon,
-                            contentDescription = null,
-                            tint = badgeTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (isDualMode && activeGen != null) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (activeGen.isRunning) accentInk.copy(alpha = pulseAlpha)
-                                        else if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error
-                                        else Color(0xFF34C759)
-                                    )
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-
-                    if (isDualMode && activeGen != null) {
-                        // 双态融合展示：上方听书，下方 AI 后台生成实时字数
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = (if (paused) "已暂停 · " else "") + bookTitle.ifBlank { "正在听书" },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = formatGenerationHeadline(activeGen),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error else accentInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        // 双态右侧保留最常用的音频播控按钮；完整切换通过点击胶囊呼出浮层
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
-                            },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = if (paused) "继续" else "暂停",
-                                tint = accentInk,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    } else if (!showTts && activeGen != null) {
-                        // 仅 AI 生成展示
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = formatGenerationHeadline(activeGen),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = when {
-                                    activeGen.status == GenerationTaskStatus.FAILED && activeGen.hasDraft ->
-                                        "生成中断 · 点此断点续写"
-                                    activeGen.status == GenerationTaskStatus.FAILED && !activeGen.error.isNullOrBlank() ->
-                                        activeGen.error
-                                    else ->
-                                        "《${activeGen.bookTitle}》· 点此回看"
+                            .matchParentSize()
+                            .background(
+                                color = if (isDragging) {
+                                    Color.White.copy(alpha = if (isDark) 0.08f else 0.16f)
+                                } else {
+                                    Color.Transparent
                                 },
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error else secondaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                shape = capsuleShape
                             )
+                            .border(
+                                width = if (isDragging) 1.25.dp else 0.8.dp,
+                                brush = rimBrush,
+                                shape = capsuleShape
+                            )
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val badgeIcon = when {
+                            showTts -> Icons.Rounded.Headphones
+                            activeGen?.status == GenerationTaskStatus.COMPLETED -> Icons.Rounded.CheckCircle
+                            activeGen?.status == GenerationTaskStatus.FAILED -> Icons.Rounded.ErrorOutline
+                            else -> Icons.Rounded.AutoAwesome
+                        }
+                        val badgeTint = when {
+                            !showTts && activeGen?.status == GenerationTaskStatus.FAILED -> MaterialTheme.colorScheme.error
+                            !showTts && activeGen?.isRunning == true -> accentInk.copy(alpha = pulseAlpha)
+                            else -> accentInk
                         }
 
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (activeGen.isRunning) onStopGeneration() else onDismissGeneration()
-                            },
+                        // 左侧图标徽章（双态运行时角落叠加脉冲指示点）
+                        Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
+                                .background(accentInk.copy(alpha = if (isDark) 0.22f else 0.14f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (activeGen.isRunning) Icons.Rounded.Stop else Icons.Rounded.Close,
-                                contentDescription = if (activeGen.isRunning) "停止生成" else "关闭悬浮提示",
-                                tint = if (activeGen.isRunning) accentInk else secondaryInk,
+                                badgeIcon,
+                                contentDescription = null,
+                                tint = badgeTint,
                                 modifier = Modifier.size(18.dp)
                             )
-                        }
-                    } else {
-                        // 仅听书展示（保持原有体验）
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = bookTitle.ifBlank { "正在听书" },
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = primaryInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (paused) "已暂停" else chapterTitle.ifBlank { "正在朗读" },
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = if (paused) secondaryInk else accentInk,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (isDualMode && activeGen != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (activeGen.isRunning) accentInk.copy(alpha = pulseAlpha)
+                                            else if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error
+                                            else Color(0xFF34C759)
+                                        )
+                                )
+                            }
                         }
 
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePlayPause()
-                            },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                                contentDescription = if (paused) "继续" else "暂停",
-                                tint = accentInk,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        Spacer(Modifier.width(8.dp))
+
+                        if (isDualMode && activeGen != null) {
+                            // 双态融合展示：上方听书，下方 AI 后台生成实时字数
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = (if (paused) "已暂停 · " else "") + bookTitle.ifBlank { "正在听书" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = formatGenerationHeadline(activeGen),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error else accentInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // 双态右侧保留最常用的音频播控按钮；完整切换通过点击胶囊呼出浮层
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTogglePlayPause()
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = if (paused) "继续" else "暂停",
+                                    tint = accentInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else if (!showTts && activeGen != null) {
+                            // 仅 AI 生成展示
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = formatGenerationHeadline(activeGen),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = when {
+                                        activeGen.status == GenerationTaskStatus.FAILED && activeGen.hasDraft ->
+                                            "生成中断 · 点此断点续写"
+                                        activeGen.status == GenerationTaskStatus.FAILED && !activeGen.error.isNullOrBlank() ->
+                                            activeGen.error
+                                        else ->
+                                            "《${activeGen.bookTitle}》· 点此回看"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (activeGen.status == GenerationTaskStatus.FAILED) MaterialTheme.colorScheme.error else secondaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (activeGen.isRunning) onStopGeneration() else onDismissGeneration()
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (activeGen.isRunning) Icons.Rounded.Stop else Icons.Rounded.Close,
+                                    contentDescription = if (activeGen.isRunning) "停止生成" else "关闭悬浮提示",
+                                    tint = if (activeGen.isRunning) accentInk else secondaryInk,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else {
+                            // 仅听书展示（保持原有体验）
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = bookTitle.ifBlank { "正在听书" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (paused) "已暂停" else chapterTitle.ifBlank { "正在朗读" },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (paused) secondaryInk else accentInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTogglePlayPause()
+                                },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                            ) {
+                                Icon(
+                                    imageVector = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = if (paused) "继续" else "暂停",
+                                    tint = accentInk,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -496,7 +629,7 @@ fun ListeningFloatingCapsule(
         }
     }
 
-    if (showDualSheet && isDualMode && activeGen != null) {
+    if (showDualSheet && showTts && activeGen != null) {
         AdaptiveGlassDialog(
             onDismissRequest = { showDualSheet = false },
             maxWidth = adaptive.maxDialogSheetWidth
@@ -613,6 +746,233 @@ fun ListeningFloatingCapsule(
         }
     }
 }
+
+internal data class CapsuleBounds(
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float
+)
+
+internal data class CapsuleOffset(
+    val x: Float,
+    val y: Float
+)
+
+internal data class CapsuleDragEndResolution(
+    val targetX: Float,
+    val targetY: Float,
+    val xFrac: Float,
+    val yFrac: Float,
+    val snappedLeft: Boolean
+)
+
+/**
+ * 计算悬浮胶囊在屏幕安全区与 Navigation Rail / 底栏避让后的可移动边界。
+ * 在超窄屏或超矮分屏下保证 `maxX >= minX`、`maxY >= minY`，防止后续夹紧崩溃。
+ */
+internal fun computeCapsuleBounds(
+    screenWidthPx: Float,
+    screenHeightPx: Float,
+    capsuleWidthPx: Float,
+    capsuleHeightPx: Float,
+    marginPx: Float,
+    railClearancePx: Float,
+    minTopPx: Float,
+    bottomClearancePx: Float
+): CapsuleBounds {
+    val safeMargin = if (marginPx.isFinite()) marginPx.coerceAtLeast(0f) else 0f
+    val safeRail = if (railClearancePx.isFinite()) railClearancePx.coerceAtLeast(0f) else 0f
+    val safeBottom = if (bottomClearancePx.isFinite()) bottomClearancePx.coerceAtLeast(0f) else 0f
+    val rightEdgeFallback = (screenWidthPx - capsuleWidthPx - safeMargin).coerceAtLeast(safeMargin)
+    val minX = (safeRail + safeMargin).coerceAtMost(rightEdgeFallback)
+    val maxX = (screenWidthPx - capsuleWidthPx - safeMargin).coerceAtLeast(minX)
+    val minY = if (minTopPx.isFinite()) minTopPx.coerceAtLeast(0f) else 0f
+    val maxY = (screenHeightPx - capsuleHeightPx - safeBottom).coerceAtLeast(minY)
+    return CapsuleBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
+}
+
+/**
+ * 将胶囊像素坐标安全夹紧在 `[minX, maxX]` 与 `[minY, maxY]` 内，兼容倒置边界与非有限浮点输入。
+ */
+internal fun clampCapsuleOffset(
+    x: Float,
+    y: Float,
+    minX: Float,
+    maxX: Float,
+    minY: Float,
+    maxY: Float
+): CapsuleOffset {
+    val safeMaxX = maxOf(minX, maxX)
+    val safeMaxY = maxOf(minY, maxY)
+    val safeX = if (x.isFinite()) x.coerceIn(minX, safeMaxX) else minX
+    val safeY = if (y.isFinite()) y.coerceIn(minY, safeMaxY) else minY
+    return CapsuleOffset(x = safeX, y = safeY)
+}
+
+/**
+ * 将持久化的比例坐标 `(xFrac, yFrac)` 映射为当前屏幕边界内的像素坐标。
+ */
+internal fun offsetForCapsuleFraction(
+    xFrac: Float,
+    yFrac: Float,
+    minX: Float,
+    maxX: Float,
+    minY: Float,
+    maxY: Float
+): CapsuleOffset {
+    val safeMaxX = maxOf(minX, maxX)
+    val safeMaxY = maxOf(minY, maxY)
+    val safeXFrac = if (xFrac.isFinite()) xFrac.coerceIn(0f, 1f) else 1f
+    val safeYFrac = if (yFrac.isFinite()) yFrac.coerceIn(0f, 1f) else 0f
+    return clampCapsuleOffset(
+        x = minX + (safeMaxX - minX) * safeXFrac,
+        y = minY + (safeMaxY - minY) * safeYFrac,
+        minX = minX,
+        maxX = safeMaxX,
+        minY = minY,
+        maxY = safeMaxY
+    )
+}
+
+/**
+ * 计算拖拽松手后的最近侧吸边目标与归一化持久化比例 `(xFrac, yFrac)`。
+ * 窄屏退化（`maxX <= minX`）或超矮退化（`maxY <= minY`）时在对应轴保留原比例 `fallbackXFrac` / `fallbackYFrac`。
+ */
+internal fun resolveCapsuleDragEnd(
+    x: Float,
+    y: Float,
+    minX: Float,
+    maxX: Float,
+    minY: Float,
+    maxY: Float,
+    capsuleWidth: Float,
+    fallbackXFrac: Float = 1f,
+    fallbackYFrac: Float = 0f
+): CapsuleDragEndResolution {
+    val safeMaxX = maxOf(minX, maxX)
+    val safeMaxY = maxOf(minY, maxY)
+    val clamped = clampCapsuleOffset(x, y, minX, safeMaxX, minY, safeMaxY)
+    val safeWidth = if (capsuleWidth.isFinite()) capsuleWidth.coerceAtLeast(0f) else 0f
+    val safeFallbackXFrac = if (fallbackXFrac.isFinite()) fallbackXFrac.coerceIn(0f, 1f) else 1f
+    val safeFallbackYFrac = if (fallbackYFrac.isFinite()) fallbackYFrac.coerceIn(0f, 1f) else 0f
+    val canMoveHorizontally = safeMaxX > minX
+    val availableCenterX = (minX + safeMaxX + safeWidth) / 2f
+    val capsuleCenterX = clamped.x + safeWidth / 2f
+    val snappedLeft = if (canMoveHorizontally) {
+        capsuleCenterX < availableCenterX
+    } else {
+        safeFallbackXFrac < 0.5f
+    }
+    val targetX = if (canMoveHorizontally) {
+        if (snappedLeft) minX else safeMaxX
+    } else {
+        minX
+    }
+    val xFrac = if (canMoveHorizontally) {
+        if (snappedLeft) 0f else 1f
+    } else {
+        safeFallbackXFrac
+    }
+    val yRange = safeMaxY - minY
+    val yFrac = if (yRange > 0f) {
+        ((clamped.y - minY) / yRange).coerceIn(0f, 1f)
+    } else {
+        safeFallbackYFrac
+    }
+    return CapsuleDragEndResolution(
+        targetX = targetX,
+        targetY = clamped.y,
+        xFrac = xFrac,
+        yFrac = yFrac,
+        snappedLeft = snappedLeft
+    )
+}
+
+/**
+ * 判断来自 DataStore 的持久化比例是否已在容差范围内匹配待确认的拖拽目标。
+ */
+internal fun isCapsuleFractionMatched(
+    actual: Pair<Float, Float>,
+    expected: Pair<Float, Float>,
+    tolerance: Float = 1e-4f
+): Boolean {
+    if (!actual.first.isFinite() || !actual.second.isFinite() ||
+        !expected.first.isFinite() || !expected.second.isFinite()
+    ) {
+        return false
+    }
+    return abs(actual.first - expected.first) <= tolerance &&
+        abs(actual.second - expected.second) <= tolerance
+}
+
+internal data class EffectiveCapsuleFractionState(
+    val effectiveFrac: Pair<Float, Float>,
+    val nextPendingTarget: Pair<Float, Float>?,
+    val nextAwaitingIntermediate: Boolean
+)
+
+/**
+ * 判断 `A -> B -> A` 连续快速拖拽时，是否需先等待中间值 `B` 到达后再接受与 `A` 匹配的目标清除条件。
+ */
+internal fun shouldAwaitIntermediateBeforeTarget(
+    previousPendingTarget: Pair<Float, Float>?,
+    newTarget: Pair<Float, Float>,
+    confirmedPositionFrac: Pair<Float, Float>,
+    tolerance: Float = 1e-4f
+): Boolean {
+    if (previousPendingTarget == null) return false
+    return !isCapsuleFractionMatched(previousPendingTarget, newTarget, tolerance) &&
+        isCapsuleFractionMatched(confirmedPositionFrac, newTarget, tolerance)
+}
+
+/**
+ * 解析当前生效的胶囊比例及下一状态下的 `pendingSaveTarget` / `awaitingIntermediateBeforeTarget`：
+ * 连续快速拖拽时（含 `A -> B -> A` 回到原点），旧一笔异步回写不会提前清除最新目标。
+ */
+internal fun resolveEffectiveCapsuleFraction(
+    positionFrac: Pair<Float, Float>,
+    pendingSaveTarget: Pair<Float, Float>?,
+    awaitingIntermediateBeforeTarget: Boolean = false,
+    tolerance: Float = 1e-4f
+): EffectiveCapsuleFractionState {
+    if (pendingSaveTarget == null) {
+        return EffectiveCapsuleFractionState(
+            effectiveFrac = positionFrac,
+            nextPendingTarget = null,
+            nextAwaitingIntermediate = false
+        )
+    }
+    val matched = isCapsuleFractionMatched(positionFrac, pendingSaveTarget, tolerance)
+    if (awaitingIntermediateBeforeTarget) {
+        return EffectiveCapsuleFractionState(
+            effectiveFrac = pendingSaveTarget,
+            nextPendingTarget = pendingSaveTarget,
+            nextAwaitingIntermediate = matched
+        )
+    }
+    return if (matched) {
+        EffectiveCapsuleFractionState(
+            effectiveFrac = positionFrac,
+            nextPendingTarget = null,
+            nextAwaitingIntermediate = false
+        )
+    } else {
+        EffectiveCapsuleFractionState(
+            effectiveFrac = pendingSaveTarget,
+            nextPendingTarget = pendingSaveTarget,
+            nextAwaitingIntermediate = false
+        )
+    }
+}
+
+/**
+ * 连续拖拽场景下解析 `onDragEnd` 使用的退化轴回退比例：优先沿用尚未落盘的 `pendingSaveTarget`。
+ */
+internal fun resolveDragEndFallbackFraction(
+    pendingSaveTarget: Pair<Float, Float>?,
+    confirmedPositionFrac: Pair<Float, Float>
+): Pair<Float, Float> = pendingSaveTarget ?: confirmedPositionFrac
 
 private fun formatGenerationHeadline(gen: BackgroundGenerationState): String {
     return when (gen.status) {

@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.LibraryBooks
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -128,7 +129,9 @@ internal fun CloudAccountScreen(
     val feedback by viewModel.feedback.collectAsStateWithLifecycle()
     val loginError by viewModel.loginError.collectAsStateWithLifecycle()
     val hasPendingLogin by viewModel.hasPendingLogin.collectAsStateWithLifecycle()
+    val hasBoundLocalAccount by viewModel.hasBoundLocalAccount.collectAsStateWithLifecycle()
     val conflicts by viewModel.conflicts.collectAsStateWithLifecycle()
+    val switchPreview by viewModel.switchPreview.collectAsStateWithLifecycle()
 
     var selectedFilter by remember { mutableStateOf(InventoryFilter.ALL) }
     val expandedCategories = remember { mutableStateMapOf<String, Boolean>() }
@@ -136,6 +139,9 @@ internal fun CloudAccountScreen(
     var legacyPassphrase by remember { mutableStateOf("") }
     var showResetVaultDialog by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var showSwitchAccountDialog by remember { mutableStateOf(false) }
+    var showVaultTransferDialog by remember { mutableStateOf(false) }
+    var unlinkConfirmProvider by remember { mutableStateOf<String?>(null) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.onScreenResumed()
@@ -211,11 +217,13 @@ internal fun CloudAccountScreen(
                         if (person == null) {
                             SignedOutSection(
                                 busy = busy,
+                                hasBoundLocalAccount = hasBoundLocalAccount,
                                 primaryText = primaryText,
                                 secondaryText = secondaryText,
                                 onAuthorize = { provider ->
                                     viewModel.authorize(provider, false, context::startActivity)
-                                }
+                                },
+                                onRequestSwitchAccount = { showSwitchAccountDialog = true }
                             )
                         } else {
                             ProfileSwitcherCard(
@@ -231,6 +239,9 @@ internal fun CloudAccountScreen(
                                 onSelectProfile = viewModel::selectProfileProvider,
                                 onBindProvider = { provider ->
                                     viewModel.authorize(provider, true, context::startActivity)
+                                },
+                                onUnlinkProvider = { provider ->
+                                    unlinkConfirmProvider = provider
                                 }
                             )
 
@@ -249,24 +260,52 @@ internal fun CloudAccountScreen(
                                 }
                             }
 
-                            SyncInventorySection(
-                                status = status,
-                                inventory = inventory,
-                                vaultState = vaultState,
-                                filter = selectedFilter,
-                                expandedCategories = expandedCategories,
-                                busy = busy,
-                                isDark = isDark,
-                                primaryText = primaryText,
-                                secondaryText = secondaryText,
-                                accentText = accentText,
-                                onFilterChange = { selectedFilter = it },
-                                onToggleAutoSync = viewModel::setAutoSyncEnabled,
-                                onRetrySync = viewModel::retrySyncOnError,
-                                onShowConflicts = viewModel::showConflicts,
-                                onOpenLegacyMigration = { showLegacyDialog = true },
-                                onOpenResetVault = { showResetVaultDialog = true }
-                            )
+                            if (status.accountSwitchReview) {
+                                GlassSectionCard(title = "同步前确认", contentPadding = PaddingValues(16.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            "本机数据可能来自原账号。请先查看新账号与本机的数据，再决定是否合并。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = secondaryText
+                                        )
+                                        TextButton(onClick = viewModel::previewAccountSwitchSync, enabled = !busy) {
+                                            Text("预览同步内容")
+                                        }
+                                    }
+                                }
+                            } else {
+                                if (status.vaultTransferReview) {
+                                    GlassSectionCard(title = "模型配置与 API Key", contentPadding = PaddingValues(16.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Text("仅保留在本机。你可以单独开启这一项同步。", color = secondaryText)
+                                            TextButton(
+                                                onClick = { showVaultTransferDialog = true },
+                                                enabled = !busy && status.enabled
+                                            ) {
+                                                Text("开启模型配置同步")
+                                            }
+                                        }
+                                    }
+                                }
+                                SyncInventorySection(
+                                    status = status,
+                                    inventory = inventory,
+                                    vaultState = if (status.vaultTransferReview) CloudVaultSyncState.PENDING else vaultState,
+                                    filter = selectedFilter,
+                                    expandedCategories = expandedCategories,
+                                    busy = busy,
+                                    isDark = isDark,
+                                    primaryText = primaryText,
+                                    secondaryText = secondaryText,
+                                    accentText = accentText,
+                                    onFilterChange = { selectedFilter = it },
+                                    onToggleAutoSync = viewModel::setAutoSyncEnabled,
+                                    onRetrySync = viewModel::retrySyncOnError,
+                                    onShowConflicts = viewModel::showConflicts,
+                                    onOpenLegacyMigration = { showLegacyDialog = true },
+                                    onOpenResetVault = { showResetVaultDialog = true }
+                                )
+                            }
 
                             GlassSectionCard(contentPadding = PaddingValues(16.dp)) {
                                 Row(
@@ -432,6 +471,130 @@ internal fun CloudAccountScreen(
         }
     }
 
+    if (showSwitchAccountDialog) {
+        AdaptiveGlassDialog(onDismissRequest = { showSwitchAccountDialog = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "切换到其他云账号？",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText
+                )
+                Text(
+                    text = "切换会重置本机的同步状态。书籍、创作、阅读进度、设置及 API Key 会留在本机。登录新账号后，自动同步会暂停，直到你查看并确认合并。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "取消",
+                        onClick = { showSwitchAccountDialog = false },
+                        filled = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = "确认切换",
+                        onClick = {
+                            showSwitchAccountDialog = false
+                            viewModel.switchCloudAccount()
+                        },
+                        filled = true,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+
+    switchPreview?.let { preview ->
+        AdaptiveGlassDialog(onDismissRequest = viewModel::dismissAccountSwitchPreview) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("确认合并并同步", style = MaterialTheme.typography.titleLarge, color = primaryText)
+                Text(
+                    "本机 ${preview.local} 项 · 新账号云端 ${preview.cloud} 项 · 重合 ${preview.overlapping} 项",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryText
+                )
+                Text(
+                    "开启后会同步本机书架、进度、创作和设置。模型配置与 API Key 需单独开启同步。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryText
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = viewModel::dismissAccountSwitchPreview) { Text("暂不同步") }
+                    TextButton(onClick = viewModel::confirmAccountSwitchSync, enabled = !busy) { Text("确认合并") }
+                }
+            }
+        }
+    }
+
+    if (showVaultTransferDialog) {
+        AdaptiveGlassDialog(onDismissRequest = { showVaultTransferDialog = false }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("同步模型配置与 API Key？", style = MaterialTheme.typography.titleLarge, color = primaryText)
+                Text(
+                    "本机模型和 API Key 可能来自原账号。确认后会将它们加密同步到当前账号。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = secondaryText
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { showVaultTransferDialog = false }) { Text("仅留本机") }
+                    TextButton(
+                        onClick = {
+                            showVaultTransferDialog = false
+                            viewModel.confirmVaultTransfer()
+                        },
+                        enabled = !busy
+                    ) { Text("确认同步") }
+                }
+            }
+        }
+    }
+
+    unlinkConfirmProvider?.let { targetProvider ->
+        val providerLabel = cloudProviderDisplayName(targetProvider)
+        AdaptiveGlassDialog(onDismissRequest = { unlinkConfirmProvider = null }) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "解除 $providerLabel 绑定？",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = primaryText
+                )
+                Text(
+                    text = "解除后将无法再使用该 $providerLabel 账号登录此云同步空间，当前资料若来自 $providerLabel 将自动切回剩余已绑定身份。\n\n云端与本机数据均会保留，后续也可随时重新绑定。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = secondaryText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "取消",
+                        onClick = { unlinkConfirmProvider = null },
+                        filled = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = "确认解除",
+                        onClick = {
+                            unlinkConfirmProvider = null
+                            viewModel.unlinkProvider(targetProvider)
+                        },
+                        filled = true,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+
     if (conflicts.isNotEmpty()) {
         AdaptiveGlassDialog(onDismissRequest = viewModel::closeConflicts) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -579,9 +742,11 @@ private fun StatusNoticeBanner(
 @Composable
 private fun SignedOutSection(
     busy: Boolean,
+    hasBoundLocalAccount: Boolean,
     primaryText: Color,
     secondaryText: Color,
-    onAuthorize: (String) -> Unit
+    onAuthorize: (String) -> Unit,
+    onRequestSwitchAccount: () -> Unit
 ) {
     GlassSectionCard(
         title = "登录并自动同步",
@@ -594,6 +759,23 @@ private fun SignedOutSection(
                 color = secondaryText
             )
             ProviderAuthButtons(busy = busy, onSelect = onAuthorize)
+            if (hasBoundLocalAccount) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "当前安装曾绑定过云账号，默认继续原账号。如需登录其他 Google 或 Microsoft 云账号，可先解除旧账号绑定。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryText
+                    )
+                    GlassCapsuleButton(
+                        text = "切换到其他云账号",
+                        icon = Icons.Rounded.SwapHoriz,
+                        onClick = onRequestSwitchAccount,
+                        filled = false,
+                        enabled = !busy
+                    )
+                }
+            }
         }
     }
 
@@ -681,7 +863,8 @@ private fun ProfileSwitcherCard(
     secondaryText: Color,
     accentText: Color,
     onSelectProfile: (String) -> Unit,
-    onBindProvider: (String) -> Unit
+    onBindProvider: (String) -> Unit,
+    onUnlinkProvider: (String) -> Unit
 ) {
     val activeAvatar = avatars[profile.displayProvider]
     val pillText = when {
@@ -809,72 +992,104 @@ private fun ProfileSwitcherCard(
                         color = rowBg,
                         border = border
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ProviderBrandIcon(providerId, Modifier.size(20.dp))
-                            if (linked) {
-                                CloudProfileAvatar(
-                                    avatar = itemAvatar,
-                                    displayName = itemName,
-                                    provider = providerId,
-                                    size = 32.dp
-                                )
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = cloudProviderDisplayName(providerId),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = primaryText
-                                )
-                                Text(
-                                    text = if (linked) itemName else "绑定后可用作登录入口及个人资料来源",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = secondaryText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            when {
-                                selected -> {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.CheckCircle,
-                                            contentDescription = "当前使用",
-                                            tint = accentText,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ProviderBrandIcon(providerId, Modifier.size(20.dp))
+                                if (linked) {
+                                    CloudProfileAvatar(
+                                        avatar = itemAvatar,
+                                        displayName = itemName,
+                                        provider = providerId,
+                                        size = 32.dp
+                                    )
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = cloudProviderDisplayName(providerId),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = primaryText
+                                    )
+                                    Text(
+                                        text = if (linked) itemName else "绑定后可用作登录入口及个人资料来源",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                when {
+                                    selected -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = "当前使用",
+                                                tint = accentText,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "当前资料",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = accentText
+                                            )
+                                        }
+                                    }
+                                    linked -> {
                                         Text(
-                                            text = "当前资料",
+                                            text = "使用此资料",
                                             style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Medium,
                                             color = accentText
                                         )
                                     }
+                                    else -> {
+                                        GlassCapsuleButton(
+                                            text = "绑定",
+                                            onClick = { onBindProvider(providerId) },
+                                            filled = false,
+                                            enabled = !busy,
+                                            height = 32.dp
+                                        )
+                                    }
                                 }
-                                linked -> {
+                            }
+                            if (linked && profile.linked.size >= 2) {
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = "使用此资料",
+                                        text = if (selected) "当前展示此身份资料" else "已绑定，可作为备用登录入口",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = secondaryText
+                                    )
+                                    Text(
+                                        text = "解除绑定",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Medium,
-                                        color = accentText
-                                    )
-                                }
-                                else -> {
-                                    GlassCapsuleButton(
-                                        text = "绑定",
-                                        onClick = { onBindProvider(providerId) },
-                                        filled = false,
-                                        enabled = !busy,
-                                        height = 32.dp
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = if (!busy) 1f else 0.45f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !busy) { onUnlinkProvider(providerId) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }

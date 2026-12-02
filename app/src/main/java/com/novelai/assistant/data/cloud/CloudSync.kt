@@ -13,14 +13,32 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
-internal data class CloudPreview(val revision: Long, val local: Int, val cloud: Int, val overlapping: Int)
+internal val CLOUD_ACCOUNT_SWITCH_RESET_TABLES = listOf(
+    "cloud_queue",
+    "cloud_replica",
+    "cloud_state",
+    "cloud_book_identity"
+)
+
+internal const val CLOUD_ACCOUNT_SWITCH_REVIEW = "account_switch_review"
+internal const val CLOUD_VAULT_TRANSFER_REVIEW = "vault_transfer_review"
+
+internal fun resetCloudSyncTables(execSql: (String) -> Unit) {
+    CLOUD_ACCOUNT_SWITCH_RESET_TABLES.forEach { table ->
+        execSql("DELETE FROM $table")
+    }
+}
+
+internal data class CloudPreview(val accountId: String, val revision: Long, val local: Int, val cloud: Int, val overlapping: Int)
 internal data class CloudSyncStatus(
     val enabled: Boolean = false,
     val lastSync: Long = 0,
     val conflicts: Int = 0,
     val error: String? = null,
     val syncing: Boolean = false,
-    val pausedByUser: Boolean = false
+    val pausedByUser: Boolean = false,
+    val accountSwitchReview: Boolean = false,
+    val vaultTransferReview: Boolean = false
 )
 
 @Singleton
@@ -47,27 +65,20 @@ internal class CloudSync @Inject constructor(
     suspend fun loadStatus() = withContext(Dispatchers.IO) {
         val hasToken = account.token != null
         val storedEnabled = dao.value(ENABLED)
-        val enabled = hasToken && storedEnabled != 0L
-        if (hasToken && storedEnabled == null) {
-            dao.set(CloudStateRow(ENABLED, 1L))
-        }
+        val accountSwitchReview = dao.value(CLOUD_ACCOUNT_SWITCH_REVIEW) == 1L
+        val enabled = hasToken && !accountSwitchReview && storedEnabled != 0L
         _status.value = _status.value.copy(
             enabled = enabled,
             lastSync = dao.value(LAST_SYNC) ?: 0,
             conflicts = dao.replica().count(::isConflict),
-            pausedByUser = hasToken && storedEnabled == 0L
+            pausedByUser = hasToken && storedEnabled == 0L,
+            accountSwitchReview = accountSwitchReview,
+            vaultTransferReview = dao.value(CLOUD_VAULT_TRANSFER_REVIEW) == 1L
         )
         vault.refreshLocalStatus()
     }
 
-    suspend fun ensureAutoEnabled() = withContext(Dispatchers.IO) {
-        if (account.token == null) return@withContext
-        val stored = dao.value(ENABLED)
-        if (stored != 0L) {
-            dao.set(CloudStateRow(ENABLED, 1L))
-        }
-        loadStatus()
-    }
+    suspend fun ensureAutoEnabled() = loadStatus()
 
     suspend fun refreshInventory() = withContext(Dispatchers.IO) {
         val baseline = dao.replica().associateBy { it.key }
@@ -85,6 +96,7 @@ internal class CloudSync @Inject constructor(
     suspend fun preview(): CloudPreview = withContext(Dispatchers.IO) {
         mutex.withLock {
             val token = requireToken()
+            val accountId = requireNotNull(account.profile.value).accountId
             val local = database.withTransaction { capture(dao.replica().associateBy { it.key }) }
             var revision = -1L
             var count = 0
@@ -99,15 +111,19 @@ internal class CloudSync @Inject constructor(
                     }
                 }
             }
-            CloudPreview(revision.coerceAtLeast(0), local.size, count, overlap)
+            CloudPreview(accountId, revision.coerceAtLeast(0), local.size, count, overlap)
         }
     }
 
     suspend fun enable(preview: CloudPreview) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val token = requireToken()
+            check(account.profile.value?.accountId == preview.accountId) { "云账号已变更，请重新预览" }
             api.push(token, emptyList(), preview.revision)
-            dao.set(CloudStateRow(ENABLED, 1))
+            database.withTransaction {
+                dao.set(CloudStateRow(ENABLED, 1))
+                dao.removeState(CLOUD_ACCOUNT_SWITCH_REVIEW)
+            }
             try {
                 sync(token)
             } finally {
@@ -119,7 +135,18 @@ internal class CloudSync @Inject constructor(
 
     suspend fun resume() = withContext(Dispatchers.IO) {
         mutex.withLock {
+            check(dao.value(CLOUD_ACCOUNT_SWITCH_REVIEW) != 1L) { "请先预览本机数据与云端数据" }
             dao.set(CloudStateRow(ENABLED, 1))
+            loadStatus()
+        }
+    }
+
+    suspend fun allowVaultTransfer() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            requireToken()
+            check(dao.value(CLOUD_ACCOUNT_SWITCH_REVIEW) != 1L) { "请先确认换号后的同步内容" }
+            check(dao.value(ENABLED) == 1L) { "请先开启自动同步" }
+            dao.removeState(CLOUD_VAULT_TRANSFER_REVIEW)
             loadStatus()
         }
     }
@@ -134,8 +161,26 @@ internal class CloudSync @Inject constructor(
 
     suspend fun resetAutoStateOnLogout() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            dao.set(CloudStateRow(ENABLED, 0))
+            // 仅重置内存态，不覆盖用户主动暂停标志（ENABLED=0L），以免剩余身份重登后无法自动恢复同步
             _status.value = CloudSyncStatus()
+            _inventory.value = CloudSyncInventory()
+        }
+    }
+
+    /**
+     * 安全切换云账号时重置本机同步状态：
+     * 清空待推送队列（cloud_queue）、远端副本/冲突表（cloud_replica）、游标与开关（cloud_state）
+     * 及书籍同步映射（cloud_book_identity），完整保留本机书籍、本地/AI 章节、创作工坊、设置与 API Key。
+     */
+    suspend fun resetForAccountSwitch() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            database.withTransaction {
+                val db = database.openHelper.writableDatabase
+                resetCloudSyncTables(db::execSQL)
+                dao.set(CloudStateRow(CLOUD_ACCOUNT_SWITCH_REVIEW, 1L))
+                dao.set(CloudStateRow(CLOUD_VAULT_TRANSFER_REVIEW, 1L))
+            }
+            _status.value = CloudSyncStatus(accountSwitchReview = true, vaultTransferReview = true)
             _inventory.value = CloudSyncInventory()
         }
     }
@@ -143,6 +188,7 @@ internal class CloudSync @Inject constructor(
     suspend fun run() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val token = account.token ?: return@withLock
+            if (dao.value(CLOUD_ACCOUNT_SWITCH_REVIEW) == 1L) return@withLock
             val stored = dao.value(ENABLED)
             if (stored == null) {
                 dao.set(CloudStateRow(ENABLED, 1))

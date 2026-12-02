@@ -2,6 +2,11 @@ package com.novelai.assistant.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.novelai.assistant.data.cloud.FeedbackCategory
+import com.novelai.assistant.data.cloud.FeedbackRepository
+import com.novelai.assistant.data.cloud.FeedbackSubmitResult
+import com.novelai.assistant.data.cloud.sanitizeFeedbackContent
+import com.novelai.assistant.data.cloud.sanitizeFeedbackSingleLine
 import com.novelai.assistant.data.prefs.AppAccentColor
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.prefs.ReaderBgTheme
@@ -29,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 sealed interface PingUiState {
@@ -51,6 +57,48 @@ sealed interface TtsTestUiState {
     data class Fail(val message: String) : TtsTestUiState
 }
 
+data class FeedbackUiState(
+    val category: FeedbackCategory = FeedbackCategory.BUG,
+    val content: String = "",
+    val contact: String = "",
+    val includeDeviceInfo: Boolean = true,
+    val clientId: String = UUID.randomUUID().toString(),
+    val isSubmitting: Boolean = false,
+    val errorMessage: String? = null,
+    val submittedId: String? = null,
+    val delivered: Boolean? = null
+)
+
+internal fun FeedbackUiState.editFeedbackDraft(
+    category: FeedbackCategory = this.category,
+    content: String = this.content,
+    contact: String = this.contact,
+    includeDeviceInfo: Boolean = this.includeDeviceInfo,
+    nextClientId: () -> String = { UUID.randomUUID().toString() }
+): FeedbackUiState {
+    val sanitizedContact = contact.replace('\r', ' ').replace('\n', ' ')
+    val semanticChanged = category != this.category ||
+        sanitizeFeedbackContent(content) != sanitizeFeedbackContent(this.content) ||
+        sanitizeFeedbackSingleLine(sanitizedContact, Int.MAX_VALUE) !=
+            sanitizeFeedbackSingleLine(this.contact, Int.MAX_VALUE) ||
+        includeDeviceInfo != this.includeDeviceInfo
+    return when {
+        semanticChanged -> copy(
+            category = category,
+            content = content,
+            contact = sanitizedContact,
+            includeDeviceInfo = includeDeviceInfo,
+            clientId = nextClientId(),
+            errorMessage = null
+        )
+        content != this.content || sanitizedContact != this.contact -> copy(
+            content = content,
+            contact = sanitizedContact
+        )
+        else -> this
+    }
+}
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val aiConfigRepository: AiConfigRepository,
@@ -58,7 +106,8 @@ class SettingsViewModel @Inject constructor(
     private val readingPreferencesRepository: ReadingPreferencesRepository,
     private val aiClientFactory: AiClientFactory,
     private val embeddingClient: EmbeddingClient,
-    private val ttsSynthesisClient: TtsSynthesisClient
+    private val ttsSynthesisClient: TtsSynthesisClient,
+    private val feedbackRepository: FeedbackRepository
 ) : ViewModel() {
 
     val providers = aiConfigRepository.providers
@@ -77,6 +126,10 @@ class SettingsViewModel @Inject constructor(
     private val _ttsTestState = MutableStateFlow<TtsTestUiState>(TtsTestUiState.Idle)
     val ttsTestState: StateFlow<TtsTestUiState> = _ttsTestState.asStateFlow()
     private var ttsTestJob: Job? = null
+
+    private val _feedbackState = MutableStateFlow(FeedbackUiState())
+    val feedbackState: StateFlow<FeedbackUiState> = _feedbackState.asStateFlow()
+    private var feedbackJob: Job? = null
 
     val usage: StateFlow<TokenUsage> = usageRepository.usage
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TokenUsage())
@@ -269,5 +322,72 @@ class SettingsViewModel @Inject constructor(
 
     fun resetUsage() {
         viewModelScope.launch { usageRepository.reset() }
+    }
+
+    fun setFeedbackCategory(category: FeedbackCategory) {
+        _feedbackState.value = _feedbackState.value.editFeedbackDraft(category = category)
+    }
+
+    fun setFeedbackContent(content: String) {
+        _feedbackState.value = _feedbackState.value.editFeedbackDraft(content = content)
+    }
+
+    fun setFeedbackContact(contact: String) {
+        _feedbackState.value = _feedbackState.value.editFeedbackDraft(contact = contact)
+    }
+
+    fun setFeedbackIncludeDeviceInfo(include: Boolean) {
+        _feedbackState.value = _feedbackState.value.editFeedbackDraft(includeDeviceInfo = include)
+    }
+
+    fun submitFeedback() {
+        val current = _feedbackState.value
+        if (current.isSubmitting || current.submittedId != null) return
+        _feedbackState.value = current.copy(isSubmitting = true, errorMessage = null)
+        feedbackJob?.cancel()
+        feedbackJob = viewModelScope.launch {
+            try {
+                when (
+                    val result = feedbackRepository.submit(
+                        category = current.category,
+                        rawContent = current.content,
+                        rawContact = current.contact,
+                        includeDeviceInfo = current.includeDeviceInfo,
+                        rawClientId = current.clientId
+                    )
+                ) {
+                    is FeedbackSubmitResult.Success -> {
+                        _feedbackState.value = _feedbackState.value.copy(
+                            isSubmitting = false,
+                            errorMessage = null,
+                            submittedId = result.id,
+                            delivered = result.delivered
+                        )
+                    }
+                    is FeedbackSubmitResult.Failure -> {
+                        _feedbackState.value = _feedbackState.value.copy(
+                            isSubmitting = false,
+                            errorMessage = result.message
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                _feedbackState.value = _feedbackState.value.copy(isSubmitting = false)
+                throw e
+            }
+        }
+    }
+
+    fun prepareFeedbackSheet() {
+        val current = _feedbackState.value
+        if (current.submittedId != null) {
+            _feedbackState.value = FeedbackUiState(includeDeviceInfo = current.includeDeviceInfo)
+        } else if (current.errorMessage != null) {
+            _feedbackState.value = current.copy(errorMessage = null)
+        }
+    }
+
+    fun resetFeedbackAfterSuccess() {
+        _feedbackState.value = FeedbackUiState(includeDeviceInfo = _feedbackState.value.includeDeviceInfo)
     }
 }

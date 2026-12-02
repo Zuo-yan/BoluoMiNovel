@@ -2,7 +2,7 @@
 
 Android 1.4.0 支持多账号云同步。Google 或 Microsoft 个人账号首次登录可建立独立云空间。登录后可在账号页绑定另一种身份，两种身份访问同一份数据，已属于其他云空间的身份无法绑定。
 
-同一次 Android 安装保留本机数据，并记住使用过的云账号。退出后可以用原账号的任一已绑定身份重新登录。多个独立账号可使用不同设备或 Android 用户资料。App 也可一直离线使用。
+同一次 Android 安装保留本机数据，并记住使用过的云账号。退出后可以用原账号的任一已绑定身份重新登录。自 Android 1.4.1 起，可从退出后的账号页切换到其他云账号。登录新账号后，先查看合并预览，再确认同步书架、阅读进度等数据。模型配置和 API Key 需要单独确认。多个独立账号也可使用不同设备或 Android 用户资料。
 
 ## 本地验证
 
@@ -30,7 +30,12 @@ novel-sync.zuoyan.shop {
 完成 Caddy 配置校验后再重载。该站点保留无查询参数的健康检查，并避免记录 OAuth 回调和 App Link 的查询字符串。
 
 4. 检查 `/live`、`/.well-known/assetlinks.json` 和 Android 域名验证状态。`/v1/me` 返回当前账号 ID 和已绑定的个人资料，`/v1/avatar?provider=...` 与 `/v1/vault/key` 仅返回当前账号的数据。核对既有 New API 入口。
-5. 在隔离环境使用两个账号、虚构书籍和测试 API Key 验证独立注册、跨账号绑定被拒、两种身份登录同一空间、书架与进度双向同步、密钥隔离、离线编辑、草稿冲突和删除。
+5. 新增接口与安全能力：
+   - `POST /v1/auth/unlink`：在事务中解绑 `google` 或 `microsoft`（至少保留 1 个身份，否则返回 `409 {"error":"last_identity"}`），清理对应 `session` 后返回最新 `profile`。
+   - `/v1/auth/result`：失败时返回结构化错误码（`unsupported_tenant`、`identity_already_linked`、`account_mismatch`、`registration_closed`、`client_update_required`、`oauth_failed`）。
+   - `POST /v1/feedback` 支持匿名或带 Bearer 会话提交用户反馈。服务端先写入 SQLite `feedback` 表，再通过 Resend HTTP API（`NOVEL_RESEND_API_KEY`、`NOVEL_FEEDBACK_FROM`）或标准 SMTP（465 SSL / 587 STARTTLS）转发至 `NOVEL_FEEDBACK_TO`。未配置发件凭据时，服务端保留反馈并返回 `200 {"id":"...","delivered":false}`。当前数据库 schema 版本为 5。
+   - `/v1/auth/start` 与 `/v1/feedback` 均启用按真实客户端 IP 的内存滑动窗口限流。
+6. 在隔离环境使用两个账号、虚构书籍和测试 API Key 验证独立注册、跨账号绑定被拒、解绑身份、两种身份登录同一空间、书架与进度双向同步、密钥隔离、离线编辑、草稿冲突和删除。
 
 ## 从单账号升级
 

@@ -62,14 +62,20 @@ func TestResumeAuthorizationWithoutOpeningAppLink(t *testing.T) {
 		}
 	}
 
-	exchange := func(proof string) int {
-		return request(http.MethodPost, "/v1/auth/exchange", map[string]string{"ticket": ticket, "verifier": proof}).Code
+	exchange := func(proof string) *httptest.ResponseRecorder {
+		return request(http.MethodPost, "/v1/auth/exchange", map[string]string{"ticket": ticket, "verifier": proof})
 	}
-	if exchange(randomToken()) != http.StatusForbidden || exchange(mobileProof) != http.StatusOK {
+	first := exchange(mobileProof)
+	if exchange(randomToken()).Code != http.StatusForbidden || first.Code != http.StatusOK {
 		t.Fatal("ticket was not bound to the originating device proof")
 	}
-	if exchange(mobileProof) != http.StatusForbidden || poll(mobileProof).Code != http.StatusGone {
-		t.Fatal("the authorization was usable more than once")
+	retry := exchange(mobileProof)
+	if retry.Code != http.StatusOK || retry.Body.String() != first.Body.String() || poll(mobileProof).Code != http.StatusOK {
+		t.Fatal("the original device could not recover its session after losing the response")
+	}
+	var sessions int
+	if err := db.QueryRow("SELECT COUNT(*) FROM session").Scan(&sessions); err != nil || sessions != 1 {
+		t.Fatal("the proof created more than one session")
 	}
 }
 

@@ -137,8 +137,8 @@ func TestTwoAuthorizedSessionsAndOneTimeProof(t *testing.T) {
 		if ok.Code != 200 || json.Unmarshal(ok.Body.Bytes(), &decoded) != nil {
 			t.Fatal("valid ticket rejected")
 		}
-		if request(handler, "POST", "/v1/auth/exchange", "", body).Code != 403 {
-			t.Fatal("ticket reused")
+		if retried := request(handler, "POST", "/v1/auth/exchange", "", body); retried.Code != 200 || retried.Body.String() != ok.Body.String() {
+			t.Fatal("ticket retry did not recover the original session")
 		}
 		return decoded["token"]
 	}
