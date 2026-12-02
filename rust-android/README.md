@@ -103,7 +103,7 @@ Android 壳是 `android-activity` 0.6 的 NativeActivity，库类型是 `cdylib`
 - 厂商预设只有 DeepSeek、Anthropic、OpenAI、Google、Moonshot、xAI 和自定义。智谱、阿里云百炼、腾讯混元、SiliconFlow 的完整预设没有搬过来。
 - Shift-JIS、Big5 等额外编码探测没有移植。
 - 作者作品集的 HTML 解析没有移植。漫画目录的 HTML 解析没有移植；公开 JSON 和图片域名白名单在。
-- 网络层读完整个响应再交给界面，SSE 不是逐 token 重绘。
+- 网络层读完整个响应再交给界面，画面不会逐 token 重绘。缓冲下来的 SSE 会先按协议解码，再写入续写章节或伴读会话。
 - 点击坐标已经接到界面命中。账号、搜索词和提示词还没有接到 Android 输入法，这些动作目前由应用模型的方法直接构造请求。
-- 本地 id 是 UUID。进度键是 `progress/{bookId}`，章节键是 `chapter/{uuid}`。原文章节 `file:` 哈希在核心库里，应用同步记录用的是上面这两类键。
+- 进度键是 `progress/{bookId}`。章节键是稳定的 `chapter/{id}`，同一章重复同步不会另起一条记录。原文章节 `file:` 哈希在核心库里。
 - 创作提示词按行为移植，长文案比 Kotlin 短。

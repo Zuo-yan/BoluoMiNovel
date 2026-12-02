@@ -14,12 +14,13 @@ use boluomi_core::cloud::{self, CloudChange, ProgressValue};
 use boluomi_core::creation;
 use boluomi_core::prompts::{self, CreationMode, LengthMode, OutlineInput, PromptBook, PromptChapter};
 use boluomi_core::rag::{ChapterSearchIndex, IndexedChapter};
-use boluomi_core::reader::{self, PageTurnStyle, ReadingAnchor, TurnGesture};
+use boluomi_core::reader::{self, PageTurnStyle, ReaderPage, ReadingAnchor, TurnGesture};
 use boluomi_core::sf::{self, ParagraphComment};
 use boluomi_core::text::{self, BookExport, ExportBook, ExportChapter, SourceKind};
 use boluomi_core::theme::{self, Accent, ThemeMode};
 use boluomi_core::tts::{self, TtsEngine, TtsQueueItem, TtsTimerMode};
 use serde_json::{json, Value};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::font::Typeface;
@@ -27,6 +28,13 @@ use crate::font::Typeface;
 pub const CLOUD_ORIGIN: &str = "https://novel-sync.zuoyan.shop";
 const DEMO: &str = "第一章 雨夜茶楼\n灯火在雨里晃。林墨把半枚玉佩按在桌上。\n\n第二章 巷口\n巷口的马蹄声近了。青铜戒指在灯下发暗。\n\n第三章 北境\n关门外响起号角。\n";
 const CHAR_MAP: &[u8] = include_bytes!("../../../assets/sf-map.json");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingTask {
+    None,
+    Continuation,
+    Companion,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
@@ -107,6 +115,9 @@ pub struct Outbound {
 
 #[derive(Debug, Clone)]
 pub struct ShelfChapter {
+    pub id: String,
+    pub revision: i64,
+    pub cloud_index: i64,
     pub title: String,
     pub content: String,
     pub origin: String,
@@ -122,6 +133,8 @@ pub struct ShelfBook {
     pub chapter_index: usize,
     pub anchor: ReadingAnchor,
     pub in_bookshelf: bool,
+    pub book_revision: i64,
+    pub progress_revision: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +184,7 @@ pub struct NovelApp {
     pub chrome: bool,
     pub page: usize,
     pub pages: Vec<String>,
+    page_plan: Vec<ReaderPage>,
     pub status: String,
     pub providers: Vec<ProviderConfig>,
     pub routes: BTreeMap<String, ModelRoute>,
@@ -179,6 +193,9 @@ pub struct NovelApp {
     pub cloud_origin: String,
     pub cloud_token: String,
     pub cloud_cursor: i64,
+    sync_then_push: bool,
+    sync_pull_after_push: bool,
+    sync_conflict_retried: bool,
     pub discover_query: String,
     pub discover_hits: Vec<String>,
     pub comments: Vec<ParagraphComment>,
@@ -189,6 +206,9 @@ pub struct NovelApp {
     pub studio_note: String,
     pub outline_master: String,
     pub outline_upcoming: String,
+    outline_revision: i64,
+    pending_task: PendingTask,
+    companion_question: String,
     pub tts_engine: TtsEngine,
     pub tts_queue: Vec<TtsQueueItem>,
     pub tts_index: usize,
@@ -223,6 +243,7 @@ impl NovelApp {
             chrome: true,
             page: 0,
             pages: Vec::new(),
+            page_plan: Vec::new(),
             status: "菡萝蜜小说".into(),
             providers: Vec::new(),
             routes: BTreeMap::new(),
@@ -231,6 +252,9 @@ impl NovelApp {
             cloud_origin: CLOUD_ORIGIN.into(),
             cloud_token: String::new(),
             cloud_cursor: 0,
+            sync_then_push: false,
+            sync_pull_after_push: false,
+            sync_conflict_retried: false,
             discover_query: String::new(),
             discover_hits: Vec::new(),
             comments: Vec::new(),
@@ -241,6 +265,9 @@ impl NovelApp {
             studio_note: String::new(),
             outline_master: String::new(),
             outline_upcoming: String::new(),
+            outline_revision: 0,
+            pending_task: PendingTask::None,
+            companion_question: String::new(),
             tts_engine: TtsEngine::System,
             tts_queue: Vec::new(),
             tts_index: 0,
@@ -280,7 +307,10 @@ impl NovelApp {
             title: parsed.title,
             author: parsed.author,
             source: source.into(),
-            chapters: parsed.chapters.into_iter().map(|chapter| ShelfChapter {
+            chapters: parsed.chapters.into_iter().enumerate().map(|(index, chapter)| ShelfChapter {
+                id: Uuid::new_v4().to_string(),
+                revision: 0,
+                cloud_index: index as i64,
                 title: chapter.title,
                 content: chapter.content,
                 origin: "ORIGINAL".into(),
@@ -288,6 +318,8 @@ impl NovelApp {
             chapter_index: 0,
             anchor: ReadingAnchor::default(),
             in_bookshelf: true,
+            book_revision: 0,
+            progress_revision: 0,
         });
         self.status = format!("已导入《{}》", self.books.last().unwrap().title);
         self.books.len() - 1
@@ -515,8 +547,8 @@ impl NovelApp {
                 let _ = self.prepare_cloud_start(provider);
                 self.status = format!("正在打开 {provider} 登录");
             }
-            Action::Sync => match self.prepare_sync_push() {
-                Ok(_) => self.status = "已准备同步书架和阅读进度。".into(),
+            Action::Sync => match self.prepare_sync() {
+                Ok(_) => self.status = "正在拉取云端，随后提交本机修改。".into(),
                 Err(error) => self.status = error,
             },
             Action::ImportDemo => {
@@ -583,6 +615,7 @@ impl NovelApp {
         } else {
             Some(OutlineInput { master: self.outline_master.clone(), upcoming: self.outline_upcoming.clone(), use_in_continuation: true })
         };
+        self.pending_task = PendingTask::None;
         let messages = prompts::continuation_messages(
             &PromptBook { title: book.title.clone(), author: book.author.clone() },
             &previous,
@@ -596,7 +629,9 @@ impl NovelApp {
         self.decoder = Some(ai::AiStreamDecoder::new(config.kind));
         self.sse = SseFrameReader::default();
         self.draft.clear();
-        self.finish_outbound(&config, &messages, LengthMode::StandardChapter.min_tokens())
+        let outbound = self.finish_outbound(&config, &messages, LengthMode::StandardChapter.min_tokens())?;
+        self.pending_task = PendingTask::Continuation;
+        Ok(outbound)
     }
 
     pub fn prepare_companion(&mut self, question: &str, quote: Option<&str>) -> Result<Outbound, String> {
@@ -607,17 +642,62 @@ impl NovelApp {
         config.api_key = key;
         let messages = prompts::companion_messages(&PromptBook { title: book.title, author: book.author }, question, quote, &[], true);
         self.decoder = Some(ai::AiStreamDecoder::new(config.kind));
+        self.sse = SseFrameReader::default();
         self.draft.clear();
-        self.finish_outbound(&config, &messages, 1024)
+        self.companion_question = question.to_string();
+        let outbound = self.finish_outbound(&config, &messages, 1024)?;
+        self.pending_task = PendingTask::Companion;
+        Ok(outbound)
+    }
+
+    pub fn pending_model(&self) -> bool {
+        self.pending_task != PendingTask::None
+    }
+
+    pub fn accept_model_response(&mut self, body: &str) {
+        self.draft.clear();
+        self.sse = SseFrameReader::default();
+        for line in body.lines() {
+            self.ingest_sse_line(line);
+        }
+        self.flush_sse();
+        if self.draft.trim().is_empty() {
+            let trimmed = body.trim();
+            if trimmed.starts_with('{') {
+                self.decode_payload(trimmed, "");
+            }
+        }
+        match self.pending_task {
+            PendingTask::Continuation => self.finish_stream(),
+            PendingTask::Companion => self.finish_companion(),
+            PendingTask::None => self.status = "收到了模型响应，但没有等待中的任务。".into(),
+        }
+        self.pending_task = PendingTask::None;
+        self.decoder = None;
+    }
+
+    pub fn abandon_model(&mut self) {
+        self.pending_task = PendingTask::None;
+        self.decoder = None;
     }
 
     pub fn ingest_sse_line(&mut self, line: &str) {
-        let Some(decoder) = self.decoder.as_mut() else { return };
         if let Some((payload, event)) = self.sse.line(line) {
-            for item in decoder.decode(&payload, &event) {
-                if let ai::StreamEvent::Delta(text) = item {
-                    self.draft.push_str(&text);
-                }
+            self.decode_payload(&payload, &event);
+        }
+    }
+
+    fn flush_sse(&mut self) {
+        if let Some((payload, event)) = self.sse.flush() {
+            self.decode_payload(&payload, &event);
+        }
+    }
+
+    fn decode_payload(&mut self, payload: &str, event: &str) {
+        let Some(decoder) = self.decoder.as_mut() else { return };
+        for item in decoder.decode(payload, event) {
+            if let ai::StreamEvent::Delta(text) = item {
+                self.draft.push_str(&text);
             }
         }
     }
@@ -632,7 +712,15 @@ impl NovelApp {
         let origin = if self.branch_next { "AI_BRANCH" } else { "AI_CONTINUATION" };
         let title = if self.branch_next { "平行分支".into() } else { "续写".into() };
         if let Some(book) = self.book_mut() {
-            book.chapters.push(ShelfChapter { title, content: visible.trim().to_string(), origin: origin.into() });
+            let cloud_index = book.chapters.len() as i64;
+            book.chapters.push(ShelfChapter {
+                id: Uuid::new_v4().to_string(),
+                revision: 0,
+                cloud_index,
+                title,
+                content: visible.trim().to_string(),
+                origin: origin.into(),
+            });
             book.chapter_index = book.chapters.len() - 1;
             book.anchor = ReadingAnchor::default();
         }
@@ -642,10 +730,82 @@ impl NovelApp {
         self.status = if self.branch_next { "已保存平行分支。".into() } else { "已保存续写章节。".into() };
     }
 
+    fn finish_companion(&mut self) {
+        let (visible, _) = ai::strip_thinking_blocks(&self.draft);
+        let visible = visible.trim().to_string();
+        self.draft.clear();
+        if visible.is_empty() {
+            self.status = "模型没有返回伴读内容".into();
+            return;
+        }
+        if !self.companion_question.is_empty() {
+            self.companion.push(ChatMessage { role: "user".into(), content: self.companion_question.clone() });
+        }
+        self.companion.push(ChatMessage { role: "assistant".into(), content: visible });
+        self.screen = Screen::Companion;
+        self.status = "伴读已回复。".into();
+    }
+
     pub fn prepare_cloud_start(&mut self, provider: &str) -> Outbound {
         let challenge = Uuid::new_v4().to_string();
         let request = cloud::auth_start_request(provider, &challenge, None, None);
         self.store_cloud(request)
+    }
+
+    pub fn prepare_sync(&mut self) -> Result<Outbound, String> {
+        if self.cloud_token.is_empty() {
+            return Err("先完成 Google 或 Microsoft 登录".into());
+        }
+        self.sync_then_push = true;
+        self.sync_pull_after_push = false;
+        self.sync_conflict_retried = false;
+        Ok(self.store_cloud(cloud::sync_pull_request(&self.cloud_token, self.cloud_cursor.max(0))))
+    }
+
+    pub fn continue_sync(&mut self, body: &str) -> Result<(), String> {
+        self.apply_sync_pull(body)?;
+        let root: Value = serde_json::from_str(body).map_err(|_| "同步响应不是 JSON")?;
+        let next = root.get("next").and_then(Value::as_i64).unwrap_or(self.cloud_cursor);
+        let head = root.get("head").and_then(Value::as_i64).unwrap_or(next);
+        self.cloud_cursor = next;
+        if next < head {
+            let _ = self.store_cloud(cloud::sync_pull_request(&self.cloud_token, next));
+            self.status = format!("正在追平云端 {next}/{head}");
+            return Ok(());
+        }
+        if self.sync_then_push {
+            self.sync_then_push = false;
+            self.sync_pull_after_push = true;
+            self.prepare_sync_push()?;
+            self.status = "云端已对齐，正在提交本机修改。".into();
+            return Ok(());
+        }
+        self.sync_pull_after_push = false;
+        self.sync_conflict_retried = false;
+        self.status = format!("已同步到游标 {}", self.cloud_cursor);
+        Ok(())
+    }
+
+    pub fn after_sync_push(&mut self) {
+        self.sync_pull_after_push = false;
+        let _ = self.store_cloud(cloud::sync_pull_request(&self.cloud_token, self.cloud_cursor.max(0)));
+        self.status = "已提交，正在刷新同步游标。".into();
+    }
+
+    pub fn retry_sync_conflict(&mut self) -> bool {
+        if self.sync_conflict_retried {
+            self.sync_then_push = false;
+            self.sync_pull_after_push = false;
+            self.status = "云端数据已更新，请再同步一次。".into();
+            return false;
+        }
+        self.sync_conflict_retried = true;
+        self.cloud_cursor = 0;
+        self.sync_then_push = true;
+        self.sync_pull_after_push = false;
+        let _ = self.store_cloud(cloud::sync_pull_request(&self.cloud_token, 0));
+        self.status = "云端已变化，正在重新拉取。".into();
+        true
     }
 
     pub fn prepare_sync_push(&mut self) -> Result<Outbound, String> {
@@ -695,11 +855,12 @@ impl NovelApp {
             let mut parts = key.splitn(2, '/');
             let kind = parts.next().unwrap_or("");
             let id = parts.next().unwrap_or("");
+            let revision = change.get("revision").and_then(Value::as_i64).unwrap_or(0);
             match kind {
-                "book" => self.apply_book(id, &value),
-                "progress" => self.apply_progress(id, &value),
-                "chapter" => self.apply_chapter(&value),
-                "outline" => self.apply_outline(&value),
+                "book" => self.apply_book(id, revision, &value),
+                "progress" => self.apply_progress(id, revision, &value),
+                "chapter" => self.apply_chapter(id, revision, &value),
+                "outline" => self.apply_outline(revision, &value),
                 _ => {}
             }
         }
@@ -821,13 +982,12 @@ impl NovelApp {
     }
 
     pub fn set_anchor_from_page(&mut self) {
-        if self.pages.is_empty() {
+        if self.page_plan.is_empty() {
             return;
         }
-        let paragraph = self.page as i32;
+        let anchor = reader::anchor_for_page(&self.page_plan, self.page);
         if let Some(book) = self.book_mut() {
-            book.anchor.paragraph = paragraph;
-            book.anchor.character = 0;
+            book.anchor = anchor;
         }
     }
 
@@ -870,6 +1030,7 @@ impl NovelApp {
         let pages = reader::paginate(&paragraphs, &grid, width, height, 8);
         self.pages = pages.iter().map(|page| page.fragments.iter().map(|fragment| fragment.text.as_str()).collect::<Vec<_>>().join("\n")).collect();
         self.page = reader::page_for_anchor(&pages, anchor).min(self.pages.len().saturating_sub(1));
+        self.page_plan = pages;
     }
 
     fn visible_pages(&self) -> Vec<String> {
@@ -953,7 +1114,7 @@ impl NovelApp {
             "inBookshelf": if book.in_bookshelf { 1 } else { 0 },
             "bookshelfAddedAt": 0,
         });
-        cloud_change(&format!("book/{}", book.id), &value.to_string())
+        cloud_change(&format!("book/{}", book.id), book.book_revision, &value.to_string())
     }
 
     fn progress_change(&self, book: &ShelfBook) -> CloudChange {
@@ -968,7 +1129,7 @@ impl NovelApp {
             book.anchor.paragraph as i64,
             book.anchor.character as i64,
         );
-        CloudChange { op: Uuid::new_v4().to_string(), key: format!("progress/{}", book.id), base: self.cloud_cursor.max(0), stamp: 1, value }
+        CloudChange { op: Uuid::new_v4().to_string(), key: format!("progress/{}", book.id), base: book.progress_revision.max(0), stamp: now_ms(), value }
     }
 
     fn chapter_change(&self, book: &ShelfBook, index: usize, chapter: &ShelfChapter) -> CloudChange {
@@ -983,7 +1144,7 @@ impl NovelApp {
             "isFavorite": 0,
             "createdAt": 1,
         });
-        cloud_change(&format!("chapter/{}", Uuid::new_v4()), &value.to_string())
+        cloud_change(&format!("chapter/{}", chapter.id), chapter.revision, &value.to_string())
     }
 
     fn outline_change(&self, book_id: &str) -> CloudChange {
@@ -993,50 +1154,72 @@ impl NovelApp {
             "useInContinuation": 1,
             "updatedAt": 1,
         });
-        cloud_change(&format!("outline/{book_id}"), &value.to_string())
+        cloud_change(&format!("outline/{book_id}"), self.outline_revision, &value.to_string())
     }
 
-    fn apply_book(&mut self, id: &str, value: &Value) {
+    fn apply_book(&mut self, id: &str, revision: i64, value: &Value) {
         let title = value.get("title").and_then(Value::as_str).unwrap_or("未命名").to_string();
         let author = value.get("author").and_then(Value::as_str).unwrap_or("").to_string();
         let source = value.get("sourceType").and_then(Value::as_str).unwrap_or("LOCAL_TXT").to_string();
+        let in_bookshelf = value.get("inBookshelf").and_then(Value::as_i64).unwrap_or(1) != 0;
         if let Some(book) = self.books.iter_mut().find(|book| book.id == id) {
             book.title = title;
             book.author = author;
             book.source = source;
-            book.in_bookshelf = value.get("inBookshelf").and_then(Value::as_i64).unwrap_or(1) != 0;
+            book.in_bookshelf = in_bookshelf;
+            book.book_revision = revision;
         } else {
-            self.books.push(ShelfBook { id: id.into(), title, author, source, chapters: Vec::new(), chapter_index: 0, anchor: ReadingAnchor::default(), in_bookshelf: true });
+            self.books.push(ShelfBook {
+                id: id.into(),
+                title,
+                author,
+                source,
+                chapters: Vec::new(),
+                chapter_index: 0,
+                anchor: ReadingAnchor::default(),
+                in_bookshelf,
+                book_revision: revision,
+                progress_revision: 0,
+            });
         }
     }
 
-    fn apply_progress(&mut self, id: &str, value: &Value) {
+    fn apply_progress(&mut self, id: &str, revision: i64, value: &Value) {
         let Ok(progress) = serde_json::from_value::<ProgressValue>(value.clone()) else { return };
         if let Some(book) = self.books.iter_mut().find(|book| book.id == id) {
             book.chapter_index = progress.index.max(0) as usize;
             book.anchor.paragraph = progress.paragraph.max(0) as i32;
             book.anchor.character = progress.character.max(0) as i32;
+            book.progress_revision = revision;
         }
     }
 
-    fn apply_chapter(&mut self, value: &Value) {
+    fn apply_chapter(&mut self, id: &str, revision: i64, value: &Value) {
         let Some(book_id) = value.get("bookId").and_then(Value::as_str) else { return };
         let title = value.get("title").and_then(Value::as_str).unwrap_or("章节").to_string();
         let content = value.get("content").and_then(Value::as_str).unwrap_or("").to_string();
         let origin = value.get("originType").and_then(Value::as_str).unwrap_or("AI_CONTINUATION").to_string();
-        let book = if let Some(book) = self.books.iter_mut().find(|book| book.id == book_id) {
-            book
-        } else {
-            return;
-        };
-        if let Some(existing) = book.chapters.iter_mut().find(|chapter| chapter.title == title && chapter.origin == origin) {
-            existing.content = content;
-        } else {
-            book.chapters.push(ShelfChapter { title, content, origin });
+        let cloud_index = value.get("chapterIndex").and_then(Value::as_i64).unwrap_or(0);
+        if !self.books.iter().any(|book| book.id == book_id) {
+            self.books.push(ShelfBook {
+                id: book_id.into(),
+                title: "未命名".into(),
+                author: String::new(),
+                source: "LOCAL_TXT".into(),
+                chapters: Vec::new(),
+                chapter_index: 0,
+                anchor: ReadingAnchor::default(),
+                in_bookshelf: true,
+                book_revision: 0,
+                progress_revision: 0,
+            });
         }
+        let book = self.books.iter_mut().find(|book| book.id == book_id).unwrap();
+        upsert_chapter(book, ShelfChapter { id: id.into(), revision, cloud_index, title, content, origin });
     }
 
-    fn apply_outline(&mut self, value: &Value) {
+    fn apply_outline(&mut self, revision: i64, value: &Value) {
+        self.outline_revision = revision;
         if let Some(master) = value.get("masterOutline").and_then(Value::as_str) {
             self.outline_master = master.to_string();
         }
@@ -1062,8 +1245,24 @@ impl NovelApp {
     }
 }
 
-fn cloud_change(key: &str, value: &str) -> CloudChange {
-    CloudChange { op: Uuid::new_v4().to_string(), key: key.into(), base: 0, stamp: 1, value: value.as_bytes().to_vec() }
+fn cloud_change(key: &str, base: i64, value: &str) -> CloudChange {
+    CloudChange { op: Uuid::new_v4().to_string(), key: key.into(), base: base.max(0), stamp: now_ms(), value: value.as_bytes().to_vec() }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_millis() as i64).unwrap_or(0)
+}
+
+fn upsert_chapter(book: &mut ShelfBook, chapter: ShelfChapter) {
+    if let Some(pos) = book.chapters.iter().position(|item| item.id == chapter.id) {
+        if book.chapters[pos].cloud_index == chapter.cloud_index {
+            book.chapters[pos] = chapter;
+            return;
+        }
+        book.chapters.remove(pos);
+    }
+    let dest = book.chapters.iter().position(|item| item.cloud_index > chapter.cloud_index).unwrap_or(book.chapters.len());
+    book.chapters.insert(dest, chapter);
 }
 
 fn turn_label(style: PageTurnStyle) -> &'static str {
@@ -1077,6 +1276,24 @@ fn turn_label(style: PageTurnStyle) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page_json(page: &cloud::CloudPage) -> String {
+        let changes = page.changes.iter().map(|record| {
+            let value = record.value.as_deref().and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok()).unwrap_or(Value::Null);
+            json!({"key": record.key, "revision": record.revision, "stamp": record.stamp, "value": value})
+        }).collect::<Vec<_>>();
+        json!({"next": page.next, "head": page.head, "changes": changes}).to_string()
+    }
+
+    fn changes_of(body: &Value) -> Vec<CloudChange> {
+        body["changes"].as_array().unwrap().iter().map(|item| CloudChange {
+            op: item["op"].as_str().unwrap().into(),
+            key: item["key"].as_str().unwrap().into(),
+            base: item["base"].as_i64().unwrap(),
+            stamp: item["stamp"].as_i64().unwrap(),
+            value: serde_json::to_vec(&item["value"]).unwrap(),
+        }).collect()
+    }
 
     fn app() -> NovelApp {
         NovelApp::demo(390, 844)
@@ -1129,7 +1346,122 @@ mod tests {
         app.apply_sync_pull(&pull.to_string()).unwrap();
         assert_eq!(app.books[0].chapter_index, 2);
         assert_eq!(app.books[0].anchor.character, 3);
-        assert!(app.books[0].chapters.iter().any(|chapter| chapter.origin == "AI_CONTINUATION" && chapter.content == "新的一段"));
+        assert!(app.books[0].chapters.iter().any(|chapter| chapter.id == "remote" && chapter.origin == "AI_CONTINUATION" && chapter.content == "新的一段"));
+    }
+
+    #[test]
+    fn buffered_sse_becomes_text_and_companion_does_not_write_a_chapter() {
+        let mut app = app();
+        app.add_provider("DeepSeek", ProviderKind::OpenaiCompatible, "https://api.deepseek.com/v1", "deepseek-chat", "sk-local-only");
+        app.selected = Some(0);
+        let before = app.books[0].chapters.len();
+        let anchor = app.books[0].anchor;
+        let index = app.books[0].chapter_index;
+        app.prepare_companion("这段在说什么？", Some("灯火在雨里晃")).unwrap();
+        app.accept_model_response("data: {\"choices\":[{\"delta\":{\"content\":\"这是伏笔\"}}]}\n\ndata: [DONE]\n\n");
+        assert_eq!(app.books[0].chapters.len(), before);
+        assert_eq!(app.books[0].chapter_index, index);
+        assert_eq!(app.books[0].anchor, anchor);
+        assert_eq!(app.screen, Screen::Companion);
+        assert!(app.companion.iter().any(|message| message.role == "assistant" && message.content == "这是伏笔"));
+        assert!(!app.companion.iter().any(|message| message.content.contains("data:")));
+
+        app.prepare_continuation().unwrap();
+        app.accept_model_response("data: {\"choices\":[{\"delta\":{\"content\":\"雨还在下\"}}]}\n\ndata: [DONE]\n\n");
+        let saved = app.books[0].chapters.last().unwrap();
+        assert_eq!(saved.content, "雨还在下");
+        assert_eq!(saved.origin, "AI_CONTINUATION");
+        assert!(!saved.content.contains("data:"));
+    }
+
+    #[test]
+    fn page_anchor_follows_the_fragment_across_a_resize() {
+        let mut app = app();
+        app.books[0].chapters[0].content = "甲".repeat(80);
+        app.books[0].chapters.truncate(1);
+        app.selected = Some(0);
+        app.font_px = 20.0;
+        app.resize(200, 120, 1.0);
+        assert!(app.page_plan.len() > 2);
+        app.perform(Action::Turn(true));
+        assert_eq!(app.page, 1);
+        assert_eq!(app.book().unwrap().anchor.paragraph, 0);
+        assert!(app.book().unwrap().anchor.character > 0);
+        app.resize(200, 120, 1.0);
+        assert_eq!(app.page, 1);
+
+        app.books[0].chapters[0].content = "第一段。\n\n第二段。\n\n第三段。\n\n第四段。".into();
+        app.books[0].anchor = ReadingAnchor::default();
+        app.resize(800, 280, 1.0);
+        assert!(app.page_plan.len() >= 2);
+        app.perform(Action::Turn(true));
+        let anchor = app.book().unwrap().anchor;
+        assert_eq!(anchor, reader::anchor_for_page(&app.page_plan, app.page));
+        assert_ne!(anchor.paragraph, app.page as i32);
+        app.resize(800, 280, 1.0);
+        assert_eq!(app.book().unwrap().anchor, anchor);
+    }
+
+    #[test]
+    fn pulled_chapters_keep_their_ids_and_sync_refreshes_the_cursor() {
+        let mut app = app();
+        let book_id = app.books[0].id.clone();
+        let pull = json!({
+            "next": 6,
+            "head": 6,
+            "changes": [
+                {"key": "chapter/one", "revision": 5, "stamp": 5, "value": {"bookId": book_id, "chapterIndex": 3, "title": "续写", "content": "甲", "originType": "AI_CONTINUATION", "parentChapterId": "", "promptUsed": "", "isFavorite": 0, "createdAt": 1}},
+                {"key": "chapter/two", "revision": 6, "stamp": 6, "value": {"bookId": book_id, "chapterIndex": 4, "title": "续写", "content": "乙", "originType": "AI_CONTINUATION", "parentChapterId": "", "promptUsed": "", "isFavorite": 0, "createdAt": 1}}
+            ]
+        });
+        app.apply_sync_pull(&pull.to_string()).unwrap();
+        let titles = app.books[0].chapters.iter().filter(|chapter| chapter.origin == "AI_CONTINUATION").map(|chapter| (chapter.id.as_str(), chapter.content.as_str())).collect::<Vec<_>>();
+        assert_eq!(titles, vec![("one", "甲"), ("two", "乙")]);
+        let update = json!({
+            "next": 7,
+            "head": 7,
+            "changes": [
+                {"key": "chapter/one", "revision": 7, "stamp": 7, "value": {"bookId": book_id, "chapterIndex": 3, "title": "续写", "content": "甲二", "originType": "AI_CONTINUATION", "parentChapterId": "", "promptUsed": "", "isFavorite": 0, "createdAt": 1}}
+            ]
+        });
+        app.apply_sync_pull(&update.to_string()).unwrap();
+        let titles = app.books[0].chapters.iter().filter(|chapter| chapter.origin == "AI_CONTINUATION").map(|chapter| (chapter.id.as_str(), chapter.content.as_str())).collect::<Vec<_>>();
+        assert_eq!(titles, vec![("one", "甲二"), ("two", "乙")]);
+
+        let mut syncing = NovelApp::demo(390, 844);
+        let mut server = cloud::MemorySync::new(1_700_000_000_000);
+        let seed = CloudChange {
+            op: Uuid::new_v4().to_string(),
+            key: "book/remote-seed".into(),
+            base: 0,
+            stamp: 1,
+            value: r#"{"title":"cloud","author":"","sourceType":"LOCAL_TXT","totalChapters":0,"category":"","createdAt":0,"inBookshelf":1,"bookshelfAddedAt":0}"#.as_bytes().to_vec(),
+        };
+        server.write_batch(&[seed], Some(0)).unwrap();
+        let head = server.head;
+        assert!(head > 0);
+        syncing.cloud_token = "session".into();
+        syncing.cloud_cursor = 0;
+        let pull_request = syncing.prepare_sync().unwrap();
+        assert_eq!(pull_request.method, "GET");
+        assert!(pull_request.url.contains("after=0"));
+        syncing.continue_sync(&page_json(&server.read_page(0).unwrap())).unwrap();
+        let push = syncing.last_request.clone().unwrap();
+        assert_eq!(push.method, "POST");
+        let pushed: Value = serde_json::from_slice(&push.body).unwrap();
+        assert_eq!(pushed["preview"].as_i64(), Some(head));
+        let changes = changes_of(&pushed);
+        server.write_batch(&changes, Some(head)).unwrap();
+        syncing.after_sync_push();
+        let refresh = syncing.last_request.clone().unwrap();
+        assert!(refresh.url.contains(&format!("after={head}")));
+        syncing.continue_sync(&page_json(&server.read_page(head).unwrap())).unwrap();
+        assert_eq!(syncing.cloud_cursor, server.head);
+        assert!(server.head > head);
+        let again = syncing.prepare_sync_push().unwrap();
+        let again_body: Value = serde_json::from_slice(&again.body).unwrap();
+        assert_eq!(again_body["preview"].as_i64(), Some(server.head));
+        server.write_batch(&changes_of(&again_body), Some(server.head)).unwrap();
     }
 
     #[test]

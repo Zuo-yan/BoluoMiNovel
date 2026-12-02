@@ -102,24 +102,38 @@ fn dispatch(app: &AndroidApp, novel: &mut NovelApp, request: &boluomi_app::Outbo
         Ok((status, body)) if (200..300).contains(&status) || status == 204 => {
             let text = String::from_utf8_lossy(&body);
             if request.url.contains("/v1/sync") && request.method == "GET" {
-                let _ = novel.apply_sync_pull(&text);
+                if let Err(error) = novel.continue_sync(&text) {
+                    novel.status = error;
+                }
+            } else if request.url.contains("/v1/sync") {
+                novel.after_sync_push();
             } else if request.url.contains("/v1/auth/start") {
                 novel.status = "登录已开始。请在浏览器完成 Google 或 Microsoft 授权，再回到应用。".into();
             } else if request.url.contains("api.sfacg.com") && request.method == "GET" {
                 if let Ok(value) = serde_json::from_str(&text) {
                     novel.apply_search(&value);
                 }
-            } else if request.method == "POST" && !request.url.contains("/v1/sync") {
-                novel.draft = text.into_owned();
-                novel.finish_stream();
+            } else if novel.pending_model() {
+                novel.accept_model_response(&text);
             } else {
                 novel.status = format!("请求完成 HTTP {status}");
             }
         }
         Ok((status, body)) => {
+            if status == 409 && request.url.contains("/v1/sync") && novel.retry_sync_conflict() {
+                return;
+            }
+            if novel.pending_model() {
+                novel.abandon_model();
+            }
             let detail = String::from_utf8_lossy(&body);
             novel.status = format!("HTTP {status} {}", detail.chars().take(80).collect::<String>());
         }
-        Err(error) => novel.status = error,
+        Err(error) => {
+            if novel.pending_model() {
+                novel.abandon_model();
+            }
+            novel.status = error;
+        }
     }
 }
