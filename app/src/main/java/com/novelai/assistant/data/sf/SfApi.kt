@@ -502,12 +502,20 @@ class SfApi(
         return books.none { it.id == novelId }
     }
 
-    suspend fun novelComments(novelId: String, page: Int = 1, size: Int = 20): List<SfComment> {
+    suspend fun novelComments(
+        novelId: String,
+        page: Int = 1,
+        size: Int = 20,
+        kind: SfReviewKind = SfReviewKind.SHORT
+    ): List<SfComment> {
         val numId = novelId.removePrefix("sf:")
         require(numId.matches(Regex("\\d+"))) { "无效书号" }
         val p0 = (page - 1).coerceAtLeast(0)
-        val data = request("novels/$numId/Cmts?page=$p0&size=$size&type=clear&sort=smart&replyUserId=0").first
-        return parseNovelComments(data)
+        val path = when (kind) {
+            SfReviewKind.SHORT -> "novels/$numId/Cmts?page=$p0&size=$size&type=clear&sort=smart&replyUserId=0"
+            SfReviewKind.LONG -> "novels/$numId/lcmts?page=$p0&size=$size&sort=addtime&charlen=2000"
+        }
+        return SfProtocol.parseNovelComments(request(path).first, kind)
     }
 
     fun parseNovelComments(data: JsonElement): List<SfComment> = SfProtocol.parseNovelComments(data)

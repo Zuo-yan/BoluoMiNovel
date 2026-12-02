@@ -30,6 +30,8 @@ data class SfSearchResult(
 
 data class SfSysTag(val id: Int, val name: String)
 
+enum class SfReviewKind { SHORT, LONG }
+
 data class SfComment(
     val id: String,
     val displayName: String,
@@ -39,7 +41,8 @@ data class SfComment(
     val favCount: Int = 0,
     val replyNum: Int = 0,
     val vipLevel: Int = 0,
-    val isStick: Boolean = false
+    val isStick: Boolean = false,
+    val title: String? = null
 )
 
 data class SfBookDetail(

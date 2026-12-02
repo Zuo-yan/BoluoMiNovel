@@ -9,6 +9,7 @@ import com.novelai.assistant.data.sf.SfCloudShelf
 import com.novelai.assistant.data.sf.SfComment
 import com.novelai.assistant.data.sf.SfDownloadManager
 import com.novelai.assistant.data.sf.SfLibraryRepository
+import com.novelai.assistant.data.sf.SfReviewKind
 import com.novelai.assistant.data.sf.SfSearchResult
 import com.novelai.assistant.data.sf.SfSessionRepository
 import com.novelai.assistant.data.sf.SfUpdateCheckStore
@@ -71,6 +72,9 @@ class SfBookDetailViewModel @Inject constructor(
 
     // 评论状态
     val comments = MutableStateFlow<List<SfComment>>(emptyList())
+    private val _reviewKind = MutableStateFlow(SfReviewKind.SHORT)
+    val reviewKind = _reviewKind.asStateFlow()
+    private var commentsGeneration = 0
     val isCommentsLoading = MutableStateFlow(false)
     val isCommentsLoadingMore = MutableStateFlow(false)
     val commentsHasMore = MutableStateFlow(false)
@@ -218,11 +222,15 @@ class SfBookDetailViewModel @Inject constructor(
         }
     }
 
-    fun loadComments(novelId: String) {
+    fun loadComments(novelId: String, kind: SfReviewKind = SfReviewKind.SHORT) {
         val remoteId = novelId.removePrefix("sf:")
+        val generation = ++commentsGeneration
         commentsJob?.cancel()
         commentsBookId = remoteId
         commentsPage = 0
+        _reviewKind.value = kind
+        isCommentsLoading.value = false
+        isCommentsLoadingMore.value = false
         comments.value = emptyList()
         commentsHasMore.value = false
         commentsError.value = null
@@ -232,19 +240,17 @@ class SfBookDetailViewModel @Inject constructor(
         isCommentsLoading.value = true
         commentsJob = viewModelScope.launch {
             try {
-                val list = session.novelComments(remoteId, 1)
-                if (commentsBookId != remoteId) return@launch
+                val list = session.novelComments(remoteId, 1, kind)
+                if (generation != commentsGeneration) return@launch
                 comments.value = mergeSfComments(emptyList(), list)
                 commentsPage = 1
                 commentsHasMore.value = list.size >= SF_COMMENTS_PAGE_SIZE
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (commentsBookId == remoteId) {
-                    commentsError.value = e.message ?: "书评加载失败"
-                }
+                if (generation == commentsGeneration) commentsError.value = e.message ?: "书评加载失败"
             } finally {
-                if (commentsBookId == remoteId) isCommentsLoading.value = false
+                if (generation == commentsGeneration) isCommentsLoading.value = false
             }
         }
     }
@@ -253,12 +259,14 @@ class SfBookDetailViewModel @Inject constructor(
         if (isCommentsLoading.value || isCommentsLoadingMore.value || !commentsHasMore.value) return
         val remoteId = commentsBookId ?: return
         val nextPage = commentsPage + 1
+        val generation = commentsGeneration
+        val kind = _reviewKind.value
         commentsJob = viewModelScope.launch {
             isCommentsLoadingMore.value = true
             commentsError.value = null
             try {
-                val list = session.novelComments(remoteId, nextPage)
-                if (commentsBookId != remoteId) return@launch
+                val list = session.novelComments(remoteId, nextPage, kind)
+                if (generation != commentsGeneration) return@launch
                 val before = comments.value
                 val merged = mergeSfComments(before, list)
                 comments.value = merged
@@ -269,9 +277,9 @@ class SfBookDetailViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (commentsBookId == remoteId) commentsError.value = e.message ?: "更多书评加载失败"
+                if (generation == commentsGeneration) commentsError.value = e.message ?: "更多书评加载失败"
             } finally {
-                if (commentsBookId == remoteId) isCommentsLoadingMore.value = false
+                if (generation == commentsGeneration) isCommentsLoadingMore.value = false
             }
         }
     }

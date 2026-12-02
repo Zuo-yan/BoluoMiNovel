@@ -130,7 +130,8 @@ class SfSessionRepository @Inject constructor(
             if (removed) _cloudShelfRevision.value++
         }
     }
-    suspend fun novelComments(novelId: String, page: Int = 1) = api.novelComments(novelId, page)
+    suspend fun novelComments(novelId: String, page: Int = 1, kind: SfReviewKind = SfReviewKind.SHORT) =
+        api.novelComments(novelId, page, kind = kind)
     suspend fun newRecommendations(page: Int = 1) = api.newRecommendations(page)
     suspend fun relatedBookLists(id: String, page: Int = 1) = api.relatedBookLists(id, page)
 

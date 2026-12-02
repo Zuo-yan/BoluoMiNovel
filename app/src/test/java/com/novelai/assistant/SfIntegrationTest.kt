@@ -551,6 +551,29 @@ class SfIntegrationTest {
         assertTrue(paths.all { it.contains("sort=smart") && it.contains("type=clear") })
     }
 
+    @Test fun longReviewsUseIndependentPaginationAndCleanDisplayText() = runBlocking {
+        val paths = mutableListOf<String>()
+        val api = SfApi(SfTransport { path, _, _ ->
+            paths += path
+            val id = if (path.contains("page=0")) 1 else 2
+            ok("""[{"commentId":$id,"title":"<b>长书评</b>","content":"第一段<br>第二段","replyNum":3}]""")
+        }, device)
+
+        val first = api.novelComments("155640", page = 1, size = 2, kind = SfReviewKind.LONG).single()
+        val second = api.novelComments("155640", page = 2, size = 2, kind = SfReviewKind.LONG).single()
+        assertEquals(listOf("1", "2"), listOf(first.id, second.id))
+        assertEquals("长书评", first.title)
+        assertEquals("第一段\n第二段", first.content)
+        assertEquals(3, first.replyNum)
+        assertEquals(
+            listOf(
+                "novels/155640/lcmts?page=0&size=2&sort=addtime&charlen=2000",
+                "novels/155640/lcmts?page=1&size=2&sort=addtime&charlen=2000"
+            ),
+            paths
+        )
+    }
+
     @Test fun novelCommentsAcceptKnownContainersAndRejectUnusableRows() {
         val comment = """{"commentId":7,"displayName":"读者","content":"书评"}"""
         val dummyApi = SfApi(SfTransport { _, _, _ -> error("parser-only test") }, device)

@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.sf.SfBookDetail
 import com.novelai.assistant.data.sf.SfComment
+import com.novelai.assistant.data.sf.SfReviewKind
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
 import com.novelai.assistant.ui.components.AsyncCover
@@ -107,6 +108,7 @@ fun SfBookDetailScreen(
     val isDetailLoading by viewModel.isDetailLoading.collectAsStateWithLifecycle()
     val detailError by viewModel.detailError.collectAsStateWithLifecycle()
     val comments by viewModel.comments.collectAsStateWithLifecycle()
+    val reviewKind by viewModel.reviewKind.collectAsStateWithLifecycle()
     val isCommentsLoading by viewModel.isCommentsLoading.collectAsStateWithLifecycle()
     val isCommentsLoadingMore by viewModel.isCommentsLoadingMore.collectAsStateWithLifecycle()
     val commentsHasMore by viewModel.commentsHasMore.collectAsStateWithLifecycle()
@@ -371,11 +373,13 @@ fun SfBookDetailScreen(
                                         item {
                                             SfBookCommentsSection(
                                                 comments = comments,
+                                                reviewKind = reviewKind,
+                                                onSelectReviewKind = { kind -> viewModel.loadComments(bookId, kind) },
                                                 isLoading = isCommentsLoading,
                                                 isLoadingMore = isCommentsLoadingMore,
                                                 hasMore = commentsHasMore,
                                                 error = commentsError,
-                                                onRetryInitial = { viewModel.loadComments(bookId) },
+                                                onRetryInitial = { viewModel.loadComments(bookId, reviewKind) },
                                                 onLoadMore = { viewModel.loadMoreComments() }
                                             )
                                         }
@@ -465,11 +469,13 @@ fun SfBookDetailScreen(
                                 item {
                                     SfBookCommentsSection(
                                         comments = comments,
+                                        reviewKind = reviewKind,
+                                        onSelectReviewKind = { kind -> viewModel.loadComments(bookId, kind) },
                                         isLoading = isCommentsLoading,
                                         isLoadingMore = isCommentsLoadingMore,
                                         hasMore = commentsHasMore,
                                         error = commentsError,
-                                        onRetryInitial = { viewModel.loadComments(bookId) },
+                                        onRetryInitial = { viewModel.loadComments(bookId, reviewKind) },
                                         onLoadMore = { viewModel.loadMoreComments() }
                                     )
                                 }
@@ -854,6 +860,8 @@ private fun SfBookCatalogPreviewCard(
 @Composable
 private fun SfBookCommentsSection(
     comments: List<SfComment>,
+    reviewKind: SfReviewKind,
+    onSelectReviewKind: (SfReviewKind) -> Unit,
     isLoading: Boolean,
     isLoadingMore: Boolean,
     hasMore: Boolean,
@@ -872,6 +880,16 @@ private fun SfBookCommentsSection(
         contentPadding = PaddingValues(16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SfReviewKind.entries.forEach { kind ->
+                    GlassCapsuleButton(
+                        text = if (kind == SfReviewKind.SHORT) "简评" else "长书评",
+                        onClick = { if (reviewKind != kind) onSelectReviewKind(kind) },
+                        filled = reviewKind == kind,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
             if (isLoading) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -921,11 +939,7 @@ private fun SfBookCommentsSection(
                                 color = secondaryText
                             )
                         }
-                        Text(
-                            text = c.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = primaryText
-                        )
+                        SfReviewBody(c, reviewKind, primaryText)
                         if (c.favCount > 0 || c.replyNum > 0 || c.isStick) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1067,6 +1081,30 @@ private fun SfBookDetailBottomBar(
                     )
                 }
             }
+        }
+    }
+}
+
+
+@Composable
+private fun SfReviewBody(comment: SfComment, kind: SfReviewKind, textColor: Color) {
+    val longReview = kind == SfReviewKind.LONG
+    var expanded by remember(comment.id) { mutableStateOf(false) }
+    var truncated by remember(comment.id, comment.content) { mutableStateOf(false) }
+    comment.title?.let { title ->
+        Text(title, style = MaterialTheme.typography.titleSmall, color = textColor)
+    }
+    Text(
+        text = comment.content,
+        style = MaterialTheme.typography.bodySmall,
+        color = textColor,
+        maxLines = if (longReview && !expanded) 5 else Int.MAX_VALUE,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { if (longReview && !expanded) truncated = it.hasVisualOverflow }
+    )
+    if (longReview && (truncated || expanded)) {
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(if (expanded) "收起书评" else "展开全文")
         }
     }
 }

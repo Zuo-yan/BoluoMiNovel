@@ -335,7 +335,7 @@ object SfProtocol {
         }.distinctBy { it.id }
     }
 
-    fun parseNovelComments(data: JsonElement): List<SfComment> {
+    fun parseNovelComments(data: JsonElement, kind: SfReviewKind = SfReviewKind.SHORT): List<SfComment> {
         val list = when (data) {
             is JsonArray -> data
             is JsonObject -> data.array("cmts")
@@ -348,7 +348,10 @@ object SfProtocol {
             val id = obj.text("commentId")
             val name = obj.text("displayName").ifBlank { "菠萝包读者" }
             val avatar = obj.text("avatar").takeIf { it.isNotBlank() }
-            val content = obj.text("content").ifBlank { return@mapNotNull null }
+            val raw = obj.text("content")
+            val content = (if (kind == SfReviewKind.LONG) plainComment(raw) else raw)
+                .ifBlank { return@mapNotNull null }
+            val title = if (kind == SfReviewKind.LONG) Jsoup.parse(obj.text("title")).text().ifBlank { null } else null
             val time = formatSfTimestamp(obj.text("createTime"))
             val fav = obj.text("favCount").toIntOrNull() ?: 0
             val reply = obj.text("replyNum").toIntOrNull() ?: 0
@@ -356,7 +359,7 @@ object SfProtocol {
             val stick = obj.flag("isStick")
             SfComment(
                 id.ifBlank { "${obj.text("accountId")}:${obj.text("createTime")}" },
-                name, avatar, content, time, fav, reply, vip, stick
+                name, avatar, content, time, fav, reply, vip, stick, title
             )
         }
     }
