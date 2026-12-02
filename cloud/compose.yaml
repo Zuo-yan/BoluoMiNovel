@@ -1,6 +1,6 @@
 services:
   boluomi-sync:
-    image: boluomi-sync:1.0.3
+    image: boluomi-sync:1.4.0
     build: .
     restart: unless-stopped
     env_file: .env

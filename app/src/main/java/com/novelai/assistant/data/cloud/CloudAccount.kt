@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.novelai.assistant.data.db.NovelDatabase
 import com.novelai.assistant.data.security.SecureStorage
 import com.novelai.assistant.di.ApplicationScope
 import kotlinx.coroutines.CancellationException
@@ -78,6 +79,7 @@ internal class CloudAccount @Inject constructor(
     private val secure: SecureStorage,
     private val api: CloudApi,
     private val store: DataStore<Preferences>,
+    private val database: NovelDatabase,
     @ApplicationScope private val scope: CoroutineScope
 ) {
     private val lock = Mutex()
@@ -130,7 +132,7 @@ internal class CloudAccount @Inject constructor(
         }
         val verifier = base64(ByteArray(32).also(SecureRandom()::nextBytes))
         val proof = base64(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
-        val start = api.start(provider, proof, linkToken)
+        val start = api.start(provider, proof, linkToken, localAccountId())
         val url = Uri.parse(start.url)
         val host = when (provider) {
             "google" -> "accounts.google.com"
@@ -161,7 +163,11 @@ internal class CloudAccount @Inject constructor(
         } catch (_: Exception) {
             return@withLock
         }
-        saveSession(current.token, fresh, current.cachedProfiles)
+        if (fresh.accountId == current.profile.accountId) {
+            saveSession(current.token, fresh, current.cachedProfiles)
+        } else {
+            _error.value = ACCOUNT_MISMATCH
+        }
     }
 
     suspend fun handleCallback(uri: Uri): Boolean = lock.withLock {
@@ -203,7 +209,7 @@ internal class CloudAccount @Inject constructor(
             if (error.status == 410 || error.status == 403 || error.status == 401) {
                 storePending(null)
                 _error.value = if (error.status == 410) "这次授权已过期，请重新登录"
-                else "授权没有完成，或账号尚未绑定，请重试"
+                else "授权未完成。请使用本机原有账号登录，并确认绑定的身份未被其他云账号使用。"
             } else {
                 _error.value = error.message
             }
@@ -221,12 +227,28 @@ internal class CloudAccount @Inject constructor(
         }
         val previous = token
         val fresh = api.profile(newToken)
+        val boundAccount = localAccountId()
+        if (boundAccount != null && boundAccount != fresh.accountId) {
+            storePending(null)
+            if (previous != newToken) revoke(newToken)
+            error(ACCOUNT_MISMATCH)
+        }
+        check(fresh.accountId == LEGACY_CLOUD_ACCOUNT || validToken(fresh.accountId)) { "云账号标识无效" }
+        // Persist ownership before publishing the token to background sync. Logout retains local data and ownership.
+        secure.putEncrypted(LOCAL_ACCOUNT, fresh.accountId)
         saveSession(newToken, fresh, session?.cachedProfiles.orEmpty())
         storePending(null)
         _error.value = null
         if (previous != null && previous != newToken) {
-            try { api.logout(previous) } catch (error: CancellationException) { throw error } catch (_: Exception) { }
+            revoke(previous)
         }
+    }
+
+    private suspend fun localAccountId(): String? {
+        secure.getDecrypted(LOCAL_ACCOUNT)?.let { return it }
+        check(!secure.containsEncrypted(LOCAL_ACCOUNT)) { "无法读取本机云账号归属" }
+        session?.profile?.let { return it.accountId }
+        return if (database.cloudDao().hasSyncHistory()) LEGACY_CLOUD_ACCOUNT else null
     }
 
     private fun saveSession(
@@ -265,8 +287,12 @@ internal class CloudAccount @Inject constructor(
         _error.value = null
         runCatching { store.edit { it.remove(profileProviderKey) } }
         if (current != null) {
-            try { api.logout(current) } catch (error: CancellationException) { throw error } catch (_: Exception) { }
+            revoke(current)
         }
+    }
+
+    private suspend fun revoke(token: String) {
+        try { api.logout(token) } catch (error: CancellationException) { throw error } catch (_: Exception) { }
     }
 
     private fun validToken(value: String) = value.length == 43 && value.all {
@@ -278,5 +304,7 @@ internal class CloudAccount @Inject constructor(
     private companion object {
         const val SESSION = "novel_cloud_session"
         const val ATTEMPT = "novel_cloud_login_proof"
+        const val LOCAL_ACCOUNT = "novel_cloud_local_account"
+        const val ACCOUNT_MISMATCH = "此安装已关联其他云账号。请使用原账号，或在另一个设备上登录。"
     }
 }

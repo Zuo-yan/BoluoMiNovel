@@ -589,7 +589,7 @@ private fun SignedOutSection(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "无需注册独立应用账号。使用 Google 或 Microsoft 登录后，系统将在后台自动加密同步你的全部数据，不需要手动点击同步。",
+                text = "用 Google 或 Microsoft 个人账号登录即可开通云同步。可以在账号页绑定另一种登录方式，两种方式共用书架、进度和模型配置。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = secondaryText
             )

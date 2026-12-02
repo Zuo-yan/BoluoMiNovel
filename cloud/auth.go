@@ -12,7 +12,6 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"os"
 	"strings"
@@ -24,6 +23,14 @@ import (
 )
 
 const consumerTenant = "9188040d-6c67-4c5b-b112-36a304b66dad"
+
+const accountScopeHeader = "X-Boluomi-Account-Scope"
+const expectedAccountHeader = "X-Boluomi-Expected-Account"
+
+type accountSession struct {
+	accountID string
+	provider  string
+}
 
 type provider struct {
 	config   oauth2.Config
@@ -37,16 +44,18 @@ type linkedProfile struct {
 }
 
 type profile struct {
-	Name     string          `json:"name"`
-	Provider string          `json:"provider"`
-	Avatar   bool            `json:"avatar"`
-	Linked   []string        `json:"linked"`
-	Profiles []linkedProfile `json:"profiles"`
+	AccountID string          `json:"accountId"`
+	Name      string          `json:"name"`
+	Provider  string          `json:"provider"`
+	Avatar    bool            `json:"avatar"`
+	Linked    []string        `json:"linked"`
+	Profiles  []linkedProfile `json:"profiles"`
 }
 
 type authAttempt struct {
 	provider, proof, nonce, verifier, bindingSession string
-	enroll                                           bool
+	expectedAccount                                  string
+	accountAware                                     bool
 	deadline                                         time.Time
 	claimed                                          bool
 	failed                                           bool
@@ -54,34 +63,29 @@ type authAttempt struct {
 }
 
 type loginTicket struct {
-	proof, provider string
-	deadline        time.Time
-	attempt         string
+	proof    string
+	session  accountSession
+	deadline time.Time
+	attempt  string
 }
 
 type authService struct {
-	db               *sql.DB
-	origin           string
-	ownerGoogleEmail string
-	providers        map[string]provider
-	http             *http.Client
-	mu               sync.Mutex
-	attempts         map[string]authAttempt
-	tickets          map[string]loginTicket
+	db           *sql.DB
+	origin       string
+	publicSignup bool
+	providers    map[string]provider
+	http         *http.Client
+	mu           sync.Mutex
+	attempts     map[string]authAttempt
+	tickets      map[string]loginTicket
 }
 
 func newAuth(ctx context.Context, db *sql.DB, origin string) (*authService, error) {
 	a := &authService{
 		db: db, origin: origin,
-		ownerGoogleEmail: strings.ToLower(strings.TrimSpace(os.Getenv("NOVEL_OWNER_GOOGLE_EMAIL"))),
-		providers:        make(map[string]provider), attempts: make(map[string]authAttempt), tickets: make(map[string]loginTicket),
+		publicSignup: os.Getenv("NOVEL_PUBLIC_SIGNUP") == "true",
+		providers:    make(map[string]provider), attempts: make(map[string]authAttempt), tickets: make(map[string]loginTicket),
 		http: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}
-	if a.ownerGoogleEmail != "" {
-		address, err := mail.ParseAddress(a.ownerGoogleEmail)
-		if err != nil || address.Address != a.ownerGoogleEmail || !strings.HasSuffix(address.Address, "@gmail.com") {
-			return nil, errors.New("configured owner must be a Gmail address")
-		}
 	}
 	for _, name := range []string{"google", "microsoft"} {
 		id := os.Getenv("NOVEL_" + strings.ToUpper(name) + "_ID")
@@ -104,9 +108,6 @@ func newAuth(ctx context.Context, db *sql.DB, origin string) (*authService, erro
 			verifier = oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: id})
 			scopes = append(scopes, "https://graph.microsoft.com/User.Read")
 		} else {
-			if a.ownerGoogleEmail != "" {
-				scopes = append(scopes, "email")
-			}
 			google, err := oidc.NewProvider(oidc.ClientContext(ctx, a.http), issuer)
 			if err != nil {
 				return nil, err
@@ -140,13 +141,26 @@ func isToken(token string) bool {
 	return err == nil && len(data) == 32
 }
 
-func (a *authService) session(ctx context.Context, secret string) (string, error) {
+func (a *authService) session(ctx context.Context, secret string) (accountSession, error) {
+	return lookupSession(ctx, a.db, secret)
+}
+
+type sessionQuerier interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func lookupSession(ctx context.Context, q sessionQuerier, secret string) (accountSession, error) {
 	if !isToken(secret) {
-		return "", sql.ErrNoRows
+		return accountSession{}, sql.ErrNoRows
 	}
-	var provider string
-	err := a.db.QueryRowContext(ctx, "SELECT provider FROM session WHERE token=? AND expires>?", digest(secret), time.Now().Unix()).Scan(&provider)
-	return provider, err
+	var session accountSession
+	err := q.QueryRowContext(ctx, "SELECT account_id,provider FROM session WHERE token=? AND expires>?", digest(secret), time.Now().Unix()).
+		Scan(&session.accountID, &session.provider)
+	return session, err
+}
+
+func accountAware(r *http.Request) bool {
+	return r.Header.Get(accountScopeHeader) == "1"
 }
 
 func bearer(r *http.Request) string {
@@ -170,25 +184,27 @@ func (a *authService) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attempt := authAttempt{provider: input.Provider, proof: input.Challenge, nonce: randomToken(),
-		verifier: oauth2.GenerateVerifier(), deadline: time.Now().Add(5 * time.Minute)}
+		verifier: oauth2.GenerateVerifier(), deadline: time.Now().Add(5 * time.Minute),
+		accountAware: accountAware(r), expectedAccount: r.Header.Get(expectedAccountHeader)}
+	if id := attempt.expectedAccount; id != "" && id != legacyAccountID && !isToken(id) {
+		fail(w, 400, "invalid_request")
+		return
+	}
 	if input.Link {
-		if _, err := a.session(r.Context(), bearer(r)); err != nil {
+		session, err := a.session(r.Context(), bearer(r))
+		if err != nil {
 			fail(w, 401, "session_required")
 			return
 		}
+		if session.accountID != legacyAccountID && !attempt.accountAware {
+			fail(w, 426, "client_update_required")
+			return
+		}
+		if attempt.expectedAccount != "" && attempt.expectedAccount != session.accountID {
+			fail(w, 403, "account_mismatch")
+			return
+		}
 		attempt.bindingSession = bearer(r)
-	} else if a.ownerGoogleEmail == "" || input.Provider != "google" {
-		var linked bool
-		err := a.db.QueryRowContext(r.Context(),
-			"SELECT EXISTS(SELECT 1 FROM identity WHERE provider=?)", input.Provider).Scan(&linked)
-		if err != nil {
-			fail(w, 500, "server_error")
-			return
-		}
-		if !linked {
-			fail(w, http.StatusPreconditionRequired, "provider_binding_required")
-			return
-		}
 	}
 	state := randomToken()
 	a.mu.Lock()
@@ -260,27 +276,29 @@ func (a *authService) callback(w http.ResponseWriter, r *http.Request) {
 	attempt.claimed = true
 	a.attempts[state] = attempt
 	a.mu.Unlock()
-	code := query.Get("code")
-	success := code != "" && a.complete(r.Context(), attempt, code) == nil
-	ticket := a.finishAttempt(state, success)
+	var session accountSession
+	if code := query.Get("code"); code != "" {
+		session, _ = a.complete(r.Context(), attempt, code)
+	}
+	ticket := a.finishAttempt(state, session)
 	a.renderReturn(w, r, ticket, true)
 }
 
-func (a *authService) finishAttempt(id string, success bool) string {
+func (a *authService) finishAttempt(id string, session accountSession) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	attempt, exists := a.attempts[id]
-	if !exists {
+	if !exists || !time.Now().Before(attempt.deadline) {
 		return ""
 	}
 	attempt.nonce, attempt.verifier, attempt.bindingSession = "", "", ""
-	attempt.enroll = false
+	success := session.accountID != ""
 	attempt.failed = !success
 	if success {
 		attempt.ticket = randomToken()
 		attempt.deadline = time.Now().Add(3 * time.Minute)
 		a.tickets[attempt.ticket] = loginTicket{
-			proof: attempt.proof, provider: attempt.provider, deadline: attempt.deadline, attempt: id,
+			proof: attempt.proof, session: session, deadline: attempt.deadline, attempt: id,
 		}
 	}
 	a.attempts[id] = attempt
@@ -328,37 +346,35 @@ func (a *authService) appFallback(w http.ResponseWriter, r *http.Request) {
 	a.renderReturn(w, r, key, false)
 }
 
-func (a *authService) complete(ctx context.Context, attempt authAttempt, code string) error {
+func (a *authService) complete(ctx context.Context, attempt authAttempt, code string) (accountSession, error) {
 	idp := a.providers[attempt.provider]
 	ctx = oidc.ClientContext(ctx, a.http)
 	token, err := idp.config.Exchange(ctx, code, oauth2.VerifierOption(attempt.verifier))
 	if err != nil {
-		return err
+		return accountSession{}, err
 	}
 	raw, _ := token.Extra("id_token").(string)
 	identity, err := idp.verifier.Verify(ctx, raw)
 	if err != nil {
-		return err
+		return accountSession{}, err
 	}
 	if identity.Nonce != attempt.nonce || identity.Subject == "" {
-		return errors.New("invalid identity")
+		return accountSession{}, errors.New("invalid identity")
 	}
 	var details struct {
-		Name          string `json:"name"`
-		Picture       string `json:"picture"`
-		Tenant        string `json:"tid"`
-		Email         string `json:"email"`
-		EmailVerified bool   `json:"email_verified"`
+		Name    string `json:"name"`
+		Picture string `json:"picture"`
+		Tenant  string `json:"tid"`
 	}
 	if err := identity.Claims(&details); err != nil {
-		return err
+		return accountSession{}, err
 	}
 	if attempt.provider == "microsoft" && details.Tenant != consumerTenant {
-		return errors.New("unexpected tenant")
+		return accountSession{}, errors.New("unexpected tenant")
 	}
-	attempt.enroll = a.ownerEnrollmentAllowed(attempt, details.Email, details.EmailVerified)
-	if _, err := a.authorizeIdentity(ctx, attempt, identity.Subject); err != nil {
-		return err
+	session, err := a.authorizeIdentity(ctx, attempt, identity.Subject)
+	if err != nil {
+		return accountSession{}, err
 	}
 	avatar := a.avatar(ctx, attempt.provider, details.Picture, token.AccessToken)
 	name := strings.TrimSpace(details.Name)
@@ -372,59 +388,70 @@ func (a *authService) complete(ctx context.Context, attempt authAttempt, code st
 	if chars := []rune(name); len(chars) > 100 {
 		name = string(chars[:100])
 	}
-	_, err = a.db.ExecContext(ctx, `UPDATE identity SET name=?,avatar=COALESCE(?,avatar) WHERE provider=? AND subject=?`,
-		name, avatar, attempt.provider, identity.Subject)
-	return err
+	_, err = a.db.ExecContext(ctx, `UPDATE identity SET name=?,avatar=COALESCE(?,avatar) WHERE account_id=? AND provider=?`,
+		name, avatar, session.accountID, session.provider)
+	if err != nil {
+		return accountSession{}, err
+	}
+	return session, nil
 }
 
-func (a *authService) ownerEnrollmentAllowed(attempt authAttempt, email string, verified bool) bool {
-	return a.ownerGoogleEmail != "" && attempt.provider == "google" && verified && strings.EqualFold(email, a.ownerGoogleEmail)
-}
-
-func (a *authService) authorizeIdentity(ctx context.Context, attempt authAttempt, subject string) (bool, error) {
+// This is reached only after verifying the provider's ID token and nonce.
+func (a *authService) authorizeIdentity(ctx context.Context, attempt authAttempt, subject string) (accountSession, error) {
+	var session accountSession
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return session, err
 	}
 	defer tx.Rollback()
-	var known string
-	err = tx.QueryRowContext(ctx, "SELECT subject FROM identity WHERE provider=?", attempt.provider).Scan(&known)
-	if err == nil {
-		if known != subject {
-			return false, errors.New("identity not authorized")
+	target := attempt.expectedAccount
+	if attempt.bindingSession != "" {
+		binding, err := lookupSession(ctx, tx, attempt.bindingSession)
+		if err != nil || (target != "" && binding.accountID != target) {
+			return session, errors.New("invalid binding session")
 		}
-		return true, nil
+		target = binding.accountID
+	}
+	var id string
+	err = tx.QueryRowContext(ctx, "SELECT account_id FROM identity WHERE provider=? AND subject=?", attempt.provider, subject).Scan(&id)
+	if err == nil {
+		if (target != "" && target != id) || (!attempt.accountAware && id != legacyAccountID) {
+			return session, errors.New("identity belongs to another account")
+		}
+		return accountSession{id, attempt.provider}, nil
 	}
 	if err != sql.ErrNoRows {
-		return false, err
+		return session, err
 	}
-	var count int
-	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM identity").Scan(&count); err != nil {
-		return false, err
-	}
-	if count == 0 {
-		if !attempt.enroll {
-			return false, errors.New("enrollment required")
+	if attempt.bindingSession == "" {
+		if !a.publicSignup || !attempt.accountAware || target != "" {
+			return session, errors.New("registration unavailable for this sign-in")
+		}
+		id = randomToken()
+		if _, err := tx.ExecContext(ctx, "INSERT INTO account VALUES(?)", id); err != nil {
+			return session, err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO sync_clock VALUES(?,0)", id); err != nil {
+			return session, err
 		}
 	} else {
-		var linked string
-		if !isToken(attempt.bindingSession) {
-			return false, errors.New("binding required")
-		}
-		if err := tx.QueryRowContext(ctx, "SELECT provider FROM session WHERE token=? AND expires>?",
-			digest(attempt.bindingSession), time.Now().Unix()).Scan(&linked); err != nil {
-			return false, err
+		id = target
+		if !attempt.accountAware && id != legacyAccountID {
+			return session, errors.New("client update required")
 		}
 	}
 	defaultName := "Google 用户"
 	if attempt.provider == "microsoft" {
 		defaultName = "Microsoft 用户"
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO identity(provider,subject,name) VALUES(?,?,?)",
-		attempt.provider, subject, defaultName); err != nil {
-		return false, err
+	if _, err := tx.ExecContext(ctx, "INSERT INTO identity(account_id,provider,subject,name) VALUES(?,?,?,?)",
+		id, attempt.provider, subject, defaultName); err != nil {
+		return session, err
 	}
-	return true, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return session, err
+	}
+	return accountSession{id, attempt.provider}, nil
 }
 
 func (a *authService) avatar(ctx context.Context, name, picture, access string) []byte {
@@ -482,7 +509,12 @@ func (a *authService) exchange(w http.ResponseWriter, r *http.Request) {
 	}
 	defer a.mu.Unlock()
 	secret := randomToken()
-	if _, err := a.db.ExecContext(r.Context(), "INSERT INTO session VALUES(?,?,?)", digest(secret), ticket.provider, time.Now().Add(30*24*time.Hour).Unix()); err != nil {
+	if ticket.session.accountID != legacyAccountID && !accountAware(r) {
+		fail(w, 426, "client_update_required")
+		return
+	}
+	if _, err := a.db.ExecContext(r.Context(), "INSERT INTO session VALUES(?,?,?,?)",
+		digest(secret), ticket.session.accountID, ticket.session.provider, time.Now().Add(30*24*time.Hour).Unix()); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
@@ -491,17 +523,19 @@ func (a *authService) exchange(w http.ResponseWriter, r *http.Request) {
 	send(w, 200, map[string]string{"token": secret})
 }
 
-func (a *authService) me(w http.ResponseWriter, r *http.Request, provider string) {
+func (a *authService) me(w http.ResponseWriter, r *http.Request, session accountSession) {
 	var result profile
-	result.Provider = provider
+	result.AccountID = session.accountID
+	result.Provider = session.provider
 	result.Linked = []string{}
 	result.Profiles = []linkedProfile{}
-	if err := a.db.QueryRowContext(r.Context(), "SELECT name,avatar IS NOT NULL FROM identity WHERE provider=?", provider).
+	if err := a.db.QueryRowContext(r.Context(), "SELECT name,avatar IS NOT NULL FROM identity WHERE account_id=? AND provider=?",
+		session.accountID, session.provider).
 		Scan(&result.Name, &result.Avatar); err != nil {
 		fail(w, 500, "server_error")
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), "SELECT provider, name, avatar IS NOT NULL FROM identity ORDER BY provider")
+	rows, err := a.db.QueryContext(r.Context(), "SELECT provider, name, avatar IS NOT NULL FROM identity WHERE account_id=? ORDER BY provider", session.accountID)
 	if err != nil {
 		fail(w, 500, "server_error")
 		return
@@ -523,7 +557,8 @@ func (a *authService) me(w http.ResponseWriter, r *http.Request, provider string
 	send(w, 200, result)
 }
 
-func (a *authService) photo(w http.ResponseWriter, r *http.Request, provider string) {
+func (a *authService) photo(w http.ResponseWriter, r *http.Request, session accountSession) {
+	provider := session.provider
 	if target := r.URL.Query().Get("provider"); target != "" {
 		if target != "google" && target != "microsoft" {
 			fail(w, 400, "invalid_provider")
@@ -532,7 +567,8 @@ func (a *authService) photo(w http.ResponseWriter, r *http.Request, provider str
 		provider = target
 	}
 	var photo []byte
-	if err := a.db.QueryRowContext(r.Context(), "SELECT avatar FROM identity WHERE provider=?", provider).Scan(&photo); err != nil || len(photo) == 0 {
+	if err := a.db.QueryRowContext(r.Context(), "SELECT avatar FROM identity WHERE account_id=? AND provider=?",
+		session.accountID, provider).Scan(&photo); err != nil || len(photo) == 0 {
 		fail(w, 404, "no_avatar")
 		return
 	}
@@ -540,7 +576,7 @@ func (a *authService) photo(w http.ResponseWriter, r *http.Request, provider str
 	w.Write(photo)
 }
 
-func (a *authService) logout(w http.ResponseWriter, r *http.Request, _ string) {
+func (a *authService) logout(w http.ResponseWriter, r *http.Request, _ accountSession) {
 	if _, err := a.db.ExecContext(r.Context(), "DELETE FROM session WHERE token=?", digest(bearer(r))); err != nil {
 		fail(w, 500, "server_error")
 		return
@@ -548,14 +584,18 @@ func (a *authService) logout(w http.ResponseWriter, r *http.Request, _ string) {
 	w.WriteHeader(204)
 }
 
-func (a *authService) required(handler func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+func (a *authService) required(handler func(http.ResponseWriter, *http.Request, accountSession)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		provider, err := a.session(r.Context(), bearer(r))
+		session, err := a.session(r.Context(), bearer(r))
 		if err != nil {
 			fail(w, 401, "session_required")
 			return
 		}
-		handler(w, r, provider)
+		if session.accountID != legacyAccountID && !accountAware(r) {
+			fail(w, 426, "client_update_required")
+			return
+		}
+		handler(w, r, session)
 	}
 }
 

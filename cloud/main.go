@@ -50,33 +50,29 @@ func router(a *authService, fingerprints []string) http.Handler {
 	m.HandleFunc("POST /v1/auth/logout", a.required(a.logout))
 	m.HandleFunc("GET /v1/me", a.required(a.me))
 	m.HandleFunc("GET /v1/avatar", a.required(a.photo))
-	m.HandleFunc("GET /v1/vault/key", a.required(func(w http.ResponseWriter, r *http.Request, _ string) {
-		key, err := getOrCreateVaultKey(r.Context(), a.db)
+	m.HandleFunc("GET /v1/vault/key", a.required(func(w http.ResponseWriter, r *http.Request, session accountSession) {
+		key, err := (accountStore{a.db, session.accountID}).vaultKey(r.Context())
 		if err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
 		send(w, 200, map[string]string{"key": key})
 	}))
-	m.HandleFunc("GET /v1/vault", a.required(func(w http.ResponseWriter, r *http.Request, _ string) {
-		result := record{Key: "vault/root"}
-		var raw []byte
-		err := a.db.QueryRowContext(r.Context(), "SELECT revision,stamp,value FROM record WHERE key='vault/root'").
-			Scan(&result.Revision, &result.Stamp, &raw)
-		if err != nil && err != sql.ErrNoRows {
+	m.HandleFunc("GET /v1/vault", a.required(func(w http.ResponseWriter, r *http.Request, session accountSession) {
+		result, err := (accountStore{a.db, session.accountID}).vault(r.Context())
+		if err != nil {
 			fail(w, 500, "server_error")
 			return
 		}
-		result.Value = raw
 		send(w, 200, result)
 	}))
-	m.HandleFunc("GET /v1/sync", a.required(func(w http.ResponseWriter, r *http.Request, _ string) {
+	m.HandleFunc("GET /v1/sync", a.required(func(w http.ResponseWriter, r *http.Request, session accountSession) {
 		after, err := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)
 		if err != nil || after < 0 {
 			fail(w, 400, "invalid_cursor")
 			return
 		}
-		result, err := readPage(r.Context(), a.db, after)
+		result, err := (accountStore{a.db, session.accountID}).readPage(r.Context(), after)
 		if errors.Is(err, errChanged) {
 			fail(w, 409, "preview_changed")
 			return
@@ -87,7 +83,7 @@ func router(a *authService, fingerprints []string) http.Handler {
 		}
 		send(w, 200, result)
 	}))
-	m.HandleFunc("POST /v1/sync", a.required(func(w http.ResponseWriter, r *http.Request, _ string) {
+	m.HandleFunc("POST /v1/sync", a.required(func(w http.ResponseWriter, r *http.Request, session accountSession) {
 		var data pushPayload
 		if !decode(w, r, &data, 3<<20) {
 			return
@@ -102,7 +98,7 @@ func router(a *authService, fingerprints []string) http.Handler {
 				return
 			}
 		}
-		err := writeBatch(r.Context(), a.db, data)
+		err := (accountStore{a.db, session.accountID}).writeBatch(r.Context(), data)
 		switch {
 		case errors.Is(err, errChanged):
 			fail(w, 409, "preview_changed")
@@ -145,7 +141,7 @@ func main() {
 	}
 	db, err := openStore(path)
 	if err != nil {
-		log.Fatal("could not initialize database")
+		log.Fatalf("could not initialize database: %v", err)
 	}
 	defer db.Close()
 	if len(os.Args) == 3 && os.Args[1] == "backup" {

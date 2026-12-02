@@ -62,6 +62,9 @@ interface CloudDao {
     @Query("SELECT value FROM cloud_state WHERE name = :name")
     suspend fun value(name: String): Long?
 
+    @Query("SELECT EXISTS(SELECT 1 FROM cloud_state) OR EXISTS(SELECT 1 FROM cloud_replica) OR EXISTS(SELECT 1 FROM cloud_queue)")
+    suspend fun hasSyncHistory(): Boolean
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun set(row: CloudStateRow)
 }

@@ -1,6 +1,8 @@
 # 菠萝蜜云同步
 
-Android 1.0.0 使用 `https://novel-sync.zuoyan.shop`。服务端保存一个授权账号，两种登录方式可以绑定到该账号。App 仍可离线使用。
+Android 1.4.0 支持多账号云同步。Google 或 Microsoft 个人账号首次登录可建立独立云空间。登录后可在账号页绑定另一种身份，两种身份访问同一份数据，已属于其他云空间的身份无法绑定。
+
+同一次 Android 安装保留本机数据，并记住使用过的云账号。退出后可以用原账号的任一已绑定身份重新登录。多个独立账号可使用不同设备或 Android 用户资料。App 也可一直离线使用。
 
 ## 本地验证
 
@@ -15,7 +17,7 @@ curl --fail http://127.0.0.1:8080/live
 ## 美国服务器启用步骤
 
 1. 为 Google 注册 Web OAuth 客户端并添加 `https://novel-sync.zuoyan.shop/oauth/google/callback`。为 Microsoft 注册仅允许个人账号的 Web 应用，添加 `https://novel-sync.zuoyan.shop/oauth/microsoft/callback` 和委托权限 `User.Read`。两个客户端密钥均保存在服务器。
-2. 在独立目录复制本目录的服务端文件。用 `.env.example` 建立仅部署用户可读的 `.env`，填入 OAuth 配置，并用 `NOVEL_OWNER_GOOGLE_EMAIL` 指定唯一具备首次绑定资格的 Gmail 地址。将实际发行 APK 的 `apksigner verify --print-certs` SHA-256 摘要按冒号分隔字节填写到 `NOVEL_ANDROID_CERTIFICATES`。发行链在旧 Android 上使用的证书也需登记。
+2. 在独立目录复制本目录的服务端文件。用 `.env.example` 建立仅部署用户可读的 `.env`，填入 OAuth 配置。完成迁移和两账号验收后，将 `NOVEL_PUBLIC_SIGNUP` 设为 `true` 开放新用户登录。将发行 APK 的 `apksigner verify --print-certs` SHA-256 摘要按冒号分隔字节填写到 `NOVEL_ANDROID_CERTIFICATES`。发行链在旧 Android 上使用的证书也需登记。
 3. 启动独立 Compose 服务。为 `novel-sync.zuoyan.shop` 添加指向美国服务器的 DNS 记录，在现有 Caddy 配置中增加独立站点块，保留其余站点。
 
 ```caddy
@@ -27,8 +29,14 @@ novel-sync.zuoyan.shop {
 
 完成 Caddy 配置校验后再重载。该站点保留无查询参数的健康检查，并避免记录 OAuth 回调和 App Link 的查询字符串。
 
-4. 检查 `/live`、`/.well-known/assetlinks.json` 和 Android 域名验证状态。使用指定 Gmail 的 Google 账号建立云书架，再到 App 账号页绑定 Microsoft。两种方式之后均可直接登录，且 `/v1/me` 返回 `profiles` 列表、`/v1/avatar?provider=...` 支持自由切换个人资料、`/v1/vault/key` 为免口令自动同步 API Key 密钥库提供服务端保护的账号密钥。核对既有 New API 入口。
-5. 两台验证设备使用虚构书籍和测试 API Key 验证首次合并、离线编辑、草稿冲突、删除及解锁。确认容器在 128 MiB 限额内运行后再覆盖更新主力设备。
+4. 检查 `/live`、`/.well-known/assetlinks.json` 和 Android 域名验证状态。`/v1/me` 返回当前账号 ID 和已绑定的个人资料，`/v1/avatar?provider=...` 与 `/v1/vault/key` 仅返回当前账号的数据。核对既有 New API 入口。
+5. 在隔离环境使用两个账号、虚构书籍和测试 API Key 验证独立注册、跨账号绑定被拒、两种身份登录同一空间、书架与进度双向同步、密钥隔离、离线编辑、草稿冲突和删除。
+
+## 从单账号升级
+
+先备份 SQLite，再在私有副本运行新版本。启动时会在一个事务中把已有 Google、Microsoft 身份、会话、同步记录、游标、操作去重记录和密钥库迁入同一个原有账号，无需重新绑定。已安装的旧版仍能访问该原有账号，新账号需要 Android 1.4.0 或更新版本。
+
+生产迁移时停止旧实例的写入，保留原数据卷，用最终一致快照启动新版本。验证身份数量和数据完整性后再开放注册。如果开放后已有新写入，旧卷仅用于灾难恢复，切回时需要先保全新卷及其新写入。
 
 ## 备份与恢复
 

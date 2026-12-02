@@ -31,13 +31,15 @@ internal class CloudApi @Inject constructor() {
         .followSslRedirects(false)
         .build()
 
-    suspend fun start(provider: String, challenge: String, linkToken: String?): CloudAuthStart {
+    suspend fun start(provider: String, challenge: String, linkToken: String?, expectedAccount: String?): CloudAuthStart {
         val body = buildJsonObject {
             put("provider", provider)
             put("challenge", challenge)
             put("link", linkToken != null)
         }
-        return cloudJson.decodeFromString(request("/v1/auth/start", linkToken, body.toString()).decodeToString())
+        return cloudJson.decodeFromString(
+            request("/v1/auth/start", linkToken, body.toString(), expectedAccount = expectedAccount).decodeToString()
+        )
     }
 
     suspend fun authorizationResult(attempt: String, verifier: String): CloudAuthResult {
@@ -80,9 +82,12 @@ internal class CloudApi @Inject constructor() {
         path: String,
         token: String?,
         body: String? = null,
-        maxBytes: Long = 3L * 1024 * 1024
+        maxBytes: Long = 3L * 1024 * 1024,
+        expectedAccount: String? = null
     ): ByteArray = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(CLOUD_ORIGIN + path)
+            .header("X-Boluomi-Account-Scope", "1")
+        expectedAccount?.let { builder.header("X-Boluomi-Expected-Account", it) }
         token?.let { builder.header("Authorization", "Bearer $it") }
         body?.let { builder.post(it.toRequestBody("application/json".toMediaType())) }
         client.newCall(builder.build()).execute().use { response ->

@@ -5,7 +5,7 @@
   <img src="https://img.shields.io/badge/Based%20on-菠萝包轻小说-pink.svg?style=flat-square" alt="菠萝包轻小说" />
   <img src="https://img.shields.io/badge/AI-BYOK%20续写%20%26%20伴读-purple.svg?style=flat-square" alt="BYOK AI" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20Material%203-blue.svg?style=flat-square" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Latest-v1.3.0-success.svg?style=flat-square" alt="v1.3.0" />
+  <img src="https://img.shields.io/badge/Latest-v1.4.0-success.svg?style=flat-square" alt="v1.4.0" />
 </p>
 
 **菠萝蜜小说（BoluoMiNovel）** 是一款基于 **菠萝包轻小说** 设计的第三方 Android 阅读器。相比官方客户端，整体设计更偏向简洁、轻量和高性能，去除了开屏广告、推广模块与冗余视图；同时集成了基于 BYOK（自带 API Key）的 AI 续写与创作功能，可以在阅读时直接续写自己喜欢的小说或延伸平行剧情分支。
@@ -38,7 +38,7 @@
 
 ### 3. 后台听书与跨端同步
 - **双引擎后台听书**：同时支持系统 TTS 语音引擎与 BYOK AI 语音合成模型，具备液态玻璃悬浮控制胶囊、定时关闭、通知栏媒体控制、后台自动切章退避重试以及 `PARTIAL_WAKE_LOCK` 保活机制。
-- **可选跨端自动同步**：配套 `cloud/` 自托管 Go + SQLite 同步服务，支持 Google / Microsoft 登录，自动加密同步 API Key、书架清单、AI 续写章节、大纲与阅读进度。
+- **可选跨端自动同步**：配套 `cloud/` 自托管 Go + SQLite 同步服务，支持 Google 或 Microsoft 个人账号登录，每个账号有独立云空间，可在账号页绑定另一种登录方式。登录后同步书架、阅读进度、AI 续写章节、大纲和加密的 API Key，密钥库解密密钥由同步服务托管。
 
 ---
 
@@ -58,7 +58,7 @@
 ## 下载与构建
 
 ### 直接安装 APK
-前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.3.0`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
+前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.4.0`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
 
 ### 本地源码构建
 

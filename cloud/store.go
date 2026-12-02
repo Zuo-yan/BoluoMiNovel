@@ -23,27 +23,11 @@ func openStore(path string) (*sql.DB, error) {
 		PRAGMA journal_mode=WAL;
 		PRAGMA busy_timeout=5000;
 		PRAGMA synchronous=FULL;
-		CREATE TABLE IF NOT EXISTS identity (
-			provider TEXT PRIMARY KEY, subject TEXT NOT NULL, name TEXT NOT NULL, avatar BLOB
-		);
-		CREATE TABLE IF NOT EXISTS session (
-			token TEXT PRIMARY KEY, provider TEXT NOT NULL, expires INTEGER NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS record (
-			key TEXT PRIMARY KEY, revision INTEGER NOT NULL UNIQUE,
-			stamp INTEGER NOT NULL, value BLOB
-		);
-		CREATE TABLE IF NOT EXISTS operation (
-			id TEXT PRIMARY KEY, revision INTEGER NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS sync_clock (
-			id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL
-		);
-		CREATE TABLE IF NOT EXISTS vault_key (
-			id INTEGER PRIMARY KEY CHECK(id=1), key TEXT NOT NULL
-		);
-		INSERT OR IGNORE INTO sync_clock VALUES(1, 0);
+		PRAGMA foreign_keys=ON;
 	`)
+	if err == nil {
+		err = migrateStore(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -80,21 +64,26 @@ type page struct {
 var errChanged = errors.New("preview changed")
 var errLimit = errors.New("storage quota exceeded")
 
-func readPage(ctx context.Context, db *sql.DB, after int64) (page, error) {
+type accountStore struct {
+	db *sql.DB
+	id string
+}
+
+func (s accountStore) readPage(ctx context.Context, after int64) (page, error) {
 	result := page{Next: after, Changes: []record{}}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM sync_clock WHERE id=1").Scan(&result.Head); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT revision FROM sync_clock WHERE account_id=?", s.id).Scan(&result.Head); err != nil {
 		return result, err
 	}
 	if after > result.Head {
 		return result, errChanged
 	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT key,revision,stamp,value FROM record WHERE revision>? ORDER BY revision LIMIT 64", after)
+		"SELECT key,revision,stamp,value FROM record WHERE account_id=? AND revision>? ORDER BY revision LIMIT 64", s.id, after)
 	if err != nil {
 		return result, err
 	}
@@ -123,26 +112,26 @@ func readPage(ctx context.Context, db *sql.DB, after int64) (page, error) {
 	return result, nil
 }
 
-func writeBatch(ctx context.Context, db *sql.DB, data pushPayload) error {
-	tx, err := db.BeginTx(ctx, nil)
+func (s accountStore) writeBatch(ctx context.Context, data pushPayload) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var head int64
-	if err = tx.QueryRowContext(ctx, "SELECT revision FROM sync_clock WHERE id=1").Scan(&head); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT revision FROM sync_clock WHERE account_id=?", s.id).Scan(&head); err != nil {
 		return err
 	}
 	if data.Preview != nil && *data.Preview != head {
 		return errChanged
 	}
 	var size int64
-	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(value)),0) FROM record").Scan(&size); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(length(value)),0) FROM record WHERE account_id=?", s.id).Scan(&size); err != nil {
 		return err
 	}
 	for _, change := range data.Changes {
 		var seen int64
-		err = tx.QueryRowContext(ctx, "SELECT revision FROM operation WHERE id=?", change.Op).Scan(&seen)
+		err = tx.QueryRowContext(ctx, "SELECT revision FROM operation WHERE account_id=? AND id=?", s.id, change.Op).Scan(&seen)
 		if err == nil {
 			continue
 		}
@@ -151,7 +140,7 @@ func writeBatch(ctx context.Context, db *sql.DB, data pushPayload) error {
 		}
 		var current record
 		var value []byte
-		err = tx.QueryRowContext(ctx, "SELECT revision,stamp,value FROM record WHERE key=?", change.Key).
+		err = tx.QueryRowContext(ctx, "SELECT revision,stamp,value FROM record WHERE account_id=? AND key=?", s.id, change.Key).
 			Scan(&current.Revision, &current.Stamp, &value)
 		if err != nil && err != sql.ErrNoRows {
 			return err
@@ -177,8 +166,8 @@ func writeBatch(ctx context.Context, db *sql.DB, data pushPayload) error {
 			head++
 			revision = head
 			size += int64(len(change.Value))
-			if _, err = tx.ExecContext(ctx, "INSERT INTO record VALUES(?,?,?,?)",
-				"conflict/"+change.Op+"/"+change.Key, head, change.Stamp, []byte(change.Value)); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO record VALUES(?,?,?,?,?)",
+				s.id, "conflict/"+change.Op+"/"+change.Key, head, change.Stamp, []byte(change.Value)); err != nil {
 				return err
 			}
 		} else if (!conflict || deleted || change.Stamp > current.Stamp) &&
@@ -186,20 +175,20 @@ func writeBatch(ctx context.Context, db *sql.DB, data pushPayload) error {
 			head++
 			revision = head
 			size += int64(len(change.Value) - len(current.Value))
-			if _, err = tx.ExecContext(ctx, `INSERT INTO record VALUES(?,?,?,?)
-				ON CONFLICT(key) DO UPDATE SET revision=excluded.revision, stamp=excluded.stamp,value=excluded.value`,
-				change.Key, head, change.Stamp, []byte(change.Value)); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO record VALUES(?,?,?,?,?)
+				ON CONFLICT(account_id,key) DO UPDATE SET revision=excluded.revision, stamp=excluded.stamp,value=excluded.value`,
+				s.id, change.Key, head, change.Stamp, []byte(change.Value)); err != nil {
 				return err
 			}
 		}
 		if size > 512<<20 {
 			return errLimit
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO operation VALUES(?,?)", change.Op, revision); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO operation VALUES(?,?,?)", s.id, change.Op, revision); err != nil {
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE sync_clock SET revision=? WHERE id=1", head); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE sync_clock SET revision=? WHERE account_id=?", head, s.id); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -274,9 +263,21 @@ func validVaultValue(value json.RawMessage) bool {
 	}
 }
 
-func getOrCreateVaultKey(ctx context.Context, db *sql.DB) (string, error) {
+func (s accountStore) vault(ctx context.Context) (record, error) {
+	result := record{Key: "vault/root"}
+	var raw []byte
+	err := s.db.QueryRowContext(ctx, "SELECT revision,stamp,value FROM record WHERE account_id=? AND key='vault/root'", s.id).
+		Scan(&result.Revision, &result.Stamp, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	result.Value = raw
+	return result, err
+}
+
+func (s accountStore) vaultKey(ctx context.Context) (string, error) {
 	var key string
-	err := db.QueryRowContext(ctx, "SELECT key FROM vault_key WHERE id=1").Scan(&key)
+	err := s.db.QueryRowContext(ctx, "SELECT key FROM vault_key WHERE account_id=?", s.id).Scan(&key)
 	if err == nil && key != "" {
 		return key, nil
 	}
@@ -284,10 +285,10 @@ func getOrCreateVaultKey(ctx context.Context, db *sql.DB) (string, error) {
 		return "", err
 	}
 	generated := randomToken()
-	if _, err := db.ExecContext(ctx, "INSERT OR IGNORE INTO vault_key(id, key) VALUES(1, ?)", generated); err != nil {
+	if _, err := s.db.ExecContext(ctx, "INSERT OR IGNORE INTO vault_key(account_id, key) VALUES(?, ?)", s.id, generated); err != nil {
 		return "", err
 	}
-	if err := db.QueryRowContext(ctx, "SELECT key FROM vault_key WHERE id=1").Scan(&key); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT key FROM vault_key WHERE account_id=?", s.id).Scan(&key); err != nil {
 		return "", err
 	}
 	return key, nil

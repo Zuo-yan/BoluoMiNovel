@@ -8,62 +8,14 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/oauth2"
 )
-
-func TestFirstLoginRequiresConfiguredVerifiedGoogleOwner(t *testing.T) {
-	auth := &authService{
-		db: testDB(t), ownerGoogleEmail: "owner@gmail.com",
-		providers: map[string]provider{
-			"google":    {config: oauth2.Config{Endpoint: oauth2.Endpoint{AuthURL: "https://accounts.google.com/oauth"}}},
-			"microsoft": {config: oauth2.Config{Endpoint: oauth2.Endpoint{AuthURL: "https://login.microsoftonline.com/authorize"}}},
-		},
-		attempts: make(map[string]authAttempt),
-		tickets:  make(map[string]loginTicket),
-	}
-	handle := router(auth, nil)
-	start := func(provider string) *httptest.ResponseRecorder {
-		payload, _ := json.Marshal(map[string]string{
-			"provider": provider, "challenge": digest(randomToken()), "enrollment": "legacy-value",
-		})
-		req := httptest.NewRequest(http.MethodPost, "/v1/auth/start", strings.NewReader(string(payload)))
-		result := httptest.NewRecorder()
-		handle.ServeHTTP(result, req)
-		return result
-	}
-	if result := start("microsoft"); result.Code != http.StatusPreconditionRequired || len(auth.attempts) != 0 {
-		t.Fatalf("unlinked Microsoft sign-in got %d", result.Code)
-	}
-	if result := start("google"); result.Code != http.StatusOK || len(auth.attempts) != 1 {
-		t.Fatalf("Google sign-in start got %d", result.Code)
-	}
-	google := authAttempt{provider: "google"}
-	for _, candidate := range []struct {
-		email    string
-		verified bool
-	}{
-		{"another@gmail.com", true},
-		{auth.ownerGoogleEmail, false},
-	} {
-		google.enroll = auth.ownerEnrollmentAllowed(google, candidate.email, candidate.verified)
-		if _, err := auth.authorizeIdentity(context.Background(), google, "unauthorized-subject"); err == nil {
-			t.Fatal("unapproved Google identity took ownership")
-		}
-	}
-	google.enroll = auth.ownerEnrollmentAllowed(google, "Owner@gmail.com", true)
-	if _, err := auth.authorizeIdentity(context.Background(), google, "stable-google-subject"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := auth.authorizeIdentity(context.Background(), google, "different-google-subject"); err == nil {
-		t.Fatal("registered owner was replaced")
-	}
-}
 
 func TestResumeAuthorizationWithoutOpeningAppLink(t *testing.T) {
 	mobileProof, attempt := randomToken(), randomToken()
+	db := testDB(t)
+	seedLegacyIdentity(t, db, "google", "g-sub")
 	auth := &authService{
-		db:     testDB(t),
+		db:     db,
 		origin: "https://novel-sync.zuoyan.shop",
 		attempts: map[string]authAttempt{
 			attempt: {provider: "google", proof: digest(mobileProof), deadline: time.Now().Add(time.Minute)},
@@ -88,7 +40,7 @@ func TestResumeAuthorizationWithoutOpeningAppLink(t *testing.T) {
 	if result := poll(randomToken()); result.Code != http.StatusForbidden {
 		t.Fatalf("mismatched device proof got %d", result.Code)
 	}
-	ticket := auth.finishAttempt(attempt, true)
+	ticket := auth.finishAttempt(attempt, accountSession{legacyAccountID, "google"})
 	if !isToken(ticket) {
 		t.Fatal("callback result has no ticket")
 	}
@@ -125,16 +77,14 @@ func TestMeProfilesAndProviderAvatarSelection(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	a := &authService{db: db, tickets: map[string]loginTicket{}}
-	if _, err := a.authorizeIdentity(ctx, authAttempt{provider: "google", enroll: true}, "g-sub"); err != nil {
-		t.Fatal(err)
-	}
+	seedLegacyIdentity(t, db, "google", "g-sub")
 	googleAvatar := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
 	msAvatar := []byte{0xff, 0xd8, 0xff, 0xe0, 0, 16, 'J', 'F', 'I', 'F', 0}
 	if _, err := db.ExecContext(ctx, "UPDATE identity SET name=?, avatar=? WHERE provider='google'", "Google Nick", googleAvatar); err != nil {
 		t.Fatal(err)
 	}
 	proof, ticket := randomToken(), randomToken()
-	a.tickets[ticket] = loginTicket{proof: digest(proof), provider: "google", deadline: time.Now().Add(time.Minute)}
+	a.tickets[ticket] = loginTicket{proof: digest(proof), session: accountSession{legacyAccountID, "google"}, deadline: time.Now().Add(time.Minute)}
 	handler := router(a, nil)
 	exReq := httptest.NewRequest(http.MethodPost, "/v1/auth/exchange", strings.NewReader(`{"ticket":"`+ticket+`","verifier":"`+proof+`"}`))
 	exRes := httptest.NewRecorder()
