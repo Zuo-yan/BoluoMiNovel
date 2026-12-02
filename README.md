@@ -1,115 +1,94 @@
 # 📱 菠萝蜜小说（BoluoMiNovel）
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Android-green.svg?style=flat-square" alt="Platform" />
-  <img src="https://img.shields.io/badge/Content-菠萝包轻小说-pink.svg?style=flat-square" alt="菠萝包轻小说" />
-  <img src="https://img.shields.io/badge/AI-BYOK-purple.svg?style=flat-square" alt="BYOK AI" />
-  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20Material%203-blue.svg?style=flat-square" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Latest-v0.32.1-success.svg?style=flat-square" alt="v0.32.1" />
+  <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-green.svg?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Based%20on-菠萝包轻小说-pink.svg?style=flat-square" alt="菠萝包轻小说" />
+  <img src="https://img.shields.io/badge/AI-BYOK%20续写%20%26%20伴读-purple.svg?style=flat-square" alt="AI BYOK" />
+  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20Liquid%20Glass-blue.svg?style=flat-square" alt="Jetpack Compose" />
+  <img src="https://img.shields.io/badge/Latest-v1.3.0-success.svg?style=flat-square" alt="v1.3.0" />
 </p>
 
-菠萝蜜小说是一款围绕 **菠萝包轻小说** 设计的 Android 阅读器，将账号书架、作品发现、原生阅读、漫画、读者书评与间贴整合到一个应用里，并提供基于用户自有模型 API Key 的 AI 伴读、续写和平行剧情分支。TXT、Markdown、EPUB 等本地书籍可作为补充阅读来源。
+**菠萝蜜小说（BoluoMiNovel）** 是一款基于 **菠萝包轻小说** 打造的第三方 Android 阅读器与 AI 创作伴读工具。相比传统厚重的阅读客户端，它**专注性能、简洁与高效**——零广告干扰、毫秒级局部刷新、内存占用更轻、滚动与翻页更跟手；同时深度内置了 **AI 续写与剧情分支系统**，让你在追更或遇到断更、意难平桥段时，直接用自己配置的模型密钥继续写出喜欢的后续剧情。
 
-本项目是第三方客户端，不隶属于菠萝包官方。只读取公开内容及当前账号有权访问的内容，不提供购买、充值或绕过权限的能力。
+> 本项目为个人独立第三方客户端，不隶属于菠萝包官方。仅读取公开内容及当前登录账号自身有权访问的内容，不提供绕过付费、自动购买或破解服务。
 
-## 主要能力
+---
 
-### 菠萝包阅读
+## ✨ 为什么选择菠萝蜜小说？
 
-- 使用账号或手机号与密码登录，本机加密保存 App 会话，不保存密码。
-- 查看账号云端书架，点书直接续读；首次阅读从第一章开始。
-- 搜索作品、按分类与多个标签组合筛选，支持继续分页和匿名浏览。
-- 原生阅读器支持字号、行距、边距、翻页／滚动模式、主题和听书。
-- 阅读位置按章节、段落与段内偏移保存，退出或切换章节后回到原处。
-- 免费章节与账号已购章节按当前权限读取；未购、失效、限流和网络错误分别提示。
-- 已读章节自动缓存，主动下载内容与应用缓存分开管理，可导出 TXT、Markdown 和 EPUB。
-- 书籍详情读取完整历史书评，支持继续加载、跨页去重和失败重试。
-- 书架可手动检查追更：读取最新章节、更新时间与未读章数，并只提交新增章节下载。
+### ⚡ 更简洁高效的阅读性能
+- **纯原生 Compose 渲染**：基于 Kotlin + Jetpack Compose + Material 3 Adaptive 从底层构建，消除冗余动画包袱与开屏/弹窗广告，启动迅速、滑动顺滑省电。
+- **液态玻璃 & OLED 纯黑视觉**：支持自适应硬件通透玻璃材质、纯黑省电暗夜模式与 **8 套全局主题强调色**自由切换，深浅背景动态计算文本高对比度；同时原生适配手机与平板双栏布局。
+- **极简高效的阅读器引擎**：支持仿真/平滑/滚动翻页、字号与行距无级微调、章节与段内精确位置记忆，以及本地 `TXT / Markdown / EPUB` 一键导入与导出。
 
-### 书评、间贴与作者作品
+### ✍️ 直接用 AI 续写你喜欢的小说（BYOK 自带密钥）
+- **一键无缝续写 & 平行剧情分支**：基于你正在阅读的任意章节（或全书最新章），保留原著人物声纹、叙事人称与行文节奏，直接续写出风格贴近的下一章，或对关键节点开启 What-if 平行剧情分支；内置 `[原]` / `[AI]` 章节溯源标记。
+- **反套路清洗与精细润色**：实时过滤推理模型的 `<think>`/`<thought>` 思考块与多余章节标题头，内建去 AI 味法则；生成后支持 **AI 定向润色精修（可随时撤销回上一版）**、**一键重新生成** 以及 **断网断点无缝续接**。
+- **双层大纲 + 本地混合 RAG 防吃书**：支持与 AI 讨论制定主线总纲和分章细纲队列；本地 Room + 段落级 BM25 与可选向量重排（Hybrid RAG）自动召回早期伏笔，并为长篇自动生成结构化章节记忆卡。
+- **从零创作工坊**：提供「共创讨论」「AI 提案」「主题直写」三种模式，支持参考资料挂载（本地文档 / 笔记 / 书架摘录）、讨论选项多选勾选组合发送、透明上下文用量总览与超窗对话自动浓缩记忆。
+- **智能伴读与划线即问**：支持「不剧透伴读」与「全书回忆」双模式，阅读时选中任意段落即可解析伏笔、剖析人物心理或生成社区风格吐槽。
+- **四大协议 & 思考强度可控**：原生支持 **OpenAI Chat Completions**、**OpenAI Responses**、**Anthropic Messages** 与 **Google Gemini** 四种协议；覆盖 DeepSeek、Anthropic、OpenAI、Google、智谱 AI、阿里云百炼、月之暗面、xAI、腾讯混元及任意兼容中转站/本地服务；支持 **5 档模型思考长度/推理强度（默认/关闭/低/中/高）** 与场景分流（大纲/续写/伴读/向量/TTS）。
 
-- 有讨论的正文段落显示常驻间贴气泡与数量，无需先长按才能发现。
-- 使用服务器 `row` 和 `count` 定位段落，保留正文行号，避免章节内容与吐槽错位。
-- 间贴支持最热／最新排序、继续分页与错误重试。
-- 吐槽下的楼中楼回复可按需展开，读取独立回复接口后显示真实昵称、头像、角色、正文和回复时间。
-- 主吐槽与楼中楼均读取嵌套头像字段；排序使用紧凑的“最热／最新”胶囊切换。
-- 官方接口仅返回部分回复时，界面会如实提示已显示数量，不将部分数据标成全部。
-- 正文中的插图标记按图片渲染，可点击放大、双指缩放与重新加载。
-- 从书籍详情进入作者作品集，浏览同一作者的其他作品。
+### 📚 完整菠萝包体验 · 听书 · 漫画 · 云同步
+- **菠萝包账号与内容体系**：支持账号云书架同步与追更检测、分类多标签组合筛选、作者作品集、常驻段首间贴气泡与完整楼中楼回复、正文插图高清缩放查看。
+- **菠萝包漫画专区**：独立公开接口浏览漫画分类、搜索与原生长图垂直无缝阅读，支持章末下滑连看。
+- **双引擎后台听书**：支持系统语音与 BYOK 高拟真 AI 语音合成，配合液态玻璃全局悬浮胶囊、通知栏媒体控制、息屏定时停止、自动切章退避重试与唤醒锁保活，长时间息屏听书稳如磐石。
+- **可选多端自动同步**：支持自托管轻量同步服务端（`cloud/`），通过 Google / Microsoft OAuth 登录，自动端到端加密同步 API Key、书架、AI 续写章节、大纲与阅读进度。
 
-### 漫画
+---
 
-- 支持菠萝包漫画分类、关键词搜索、作品目录和原生纵向图片阅读。
-- 目录滚动到底会继续加载后续页，章末下滑可继续下一话。
-- 漫画使用独立的公开 Web 接口，不读取或复用小说账号会话。
+## 🔒 隐私与安全设计
 
-### AI 伴读与创作
+- **BYOK（Bring Your Own Key）原则**：所有大模型 API Key 与菠萝包会话均由 **Android Keystore** 加密保存在本机，AI 请求从手机端直连你指定的服务商，无官方或第三方抽成中转服务器。
+- **按需直连与风控保护**：对匿名浏览、账号请求与 VIP 章节采用分场景重试与限流保护，遇到风控响应立即停止并如实透出提示。
 
-- 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 和 Google Gemini 四种独立协议。
-- 提供 DeepSeek、Anthropic、OpenAI、Google、智谱 AI（Z.ai）、阿里云百炼、月之暗面、xAI、腾讯混元等厂商预设，并可按平台／地域选择入口。
-- 可配置单次最大输出 Token；已知模型优先使用接口元数据或内置资料，未知时保留手动值并提示来源。
-- 长按正文进行“划线即问”、情节回忆、人物整理和 AI 吐槽。
-- 支持章节续写与 What-if 平行剧情分支，保留原作、AI 续写和分支章节标识。
+---
 
-## 安全与隐私
+## 🛠️ 技术栈
 
-- BYOK：API Key 由 Android Keystore 保护的本地加密存储保存，不经过项目自建服务器。
-- 菠萝包登录会话仅保存在本机；退出账号会清除会话和远端书架缓存，已下载正文与阅读进度由用户单独管理。
-- 匿名免费请求、已登录请求和付费章节请求采用不同重试策略；遇到签名拒绝、限流或平台安全验证立即停止后续请求。
-- 下载任务提供请求间隔与风控暂停机制，尽量降低账号风险；这不能承诺完全避免平台策略变化。
-- 项目没有中心化账户、广告 SDK 或自建内容转发服务。
-
-## 技术栈
-
-| 层 | 实现 |
+| 模块 | 技术选型 |
 | --- | --- |
-| 客户端 | Kotlin、Jetpack Compose、Material 3 |
-| 架构 | MVVM、Hilt、Coroutines、Flow |
-| 本地数据 | Room、DataStore、Android Keystore |
-| 网络 | Ktor、OkHttp、SSE 流式响应 |
-| 文件 | TXT、Markdown、EPUB，应用内离线正文 |
-| 构建 | Gradle Kotlin DSL、Android SDK 36、minSdk 26 |
+| 开发语言 & UI | Kotlin 2.0+ · Jetpack Compose · Material 3 Adaptive · Liquid Glass / Haze |
+| 应用架构 | MVVM / MVI · Hilt 依赖注入 · Kotlin Coroutines & Flow |
+| 持久化与检索 | Room Database (Schema v9) · Preferences DataStore · Android Keystore · 本地 BM25 + 向量混合检索 |
+| 网络与模型协议 | Ktor Client · OkHttp SSE · OpenAI / Responses / Anthropic / Gemini 四协议适配 |
+| 本地格式与同步 | TXT / Markdown / EPUB 解析导出 · Go + SQLite 自托管云同步服务（`cloud/`） |
+| 目标环境 | Android SDK 36 · `minSdk 26`（Android 8.0+） · JDK 17 |
 
-## 快速开始
+---
 
-### 环境要求
+## 📦 下载安装与源码构建
 
-- Android Studio 或 Android SDK 36
-- JDK 17
-- Android 8.0（API 26）或更高版本的设备
+### 直接安装（推荐）
+前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 页面下载最新 **`v1.3.0`** 正式签名版 APK 安装即可；覆盖安装新版本不会改变包名，现有本地书籍、进度与配置均会自动保留。
 
-### 构建
+### 本地从源码构建
+
+> 注意：请确保使用 **JDK 17** 编译（Windows 下建议显式指定 `JAVA_HOME`）。
 
 ```powershell
 git clone https://github.com/Zuo-yan/BoluoMiNovel.git
 cd BoluoMiNovel
-.\gradlew.bat :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+$env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
+.\gradlew.bat :app:testDebugUnitTest
+.\gradlew.bat :app:assembleRelease
 ```
 
-生成的安装包位于：
+构建产物位于 `app\build\outputs\apk\release\` 目录。
 
-```text
-app\build\outputs\apk\release\app-release.apk
-```
+---
 
-GitHub Releases 中的 APK 与该版本源码对应。覆盖安装新版本不会改变应用包名，已有本地数据可继续使用。
+## 🚀 上手指南
 
-## 使用提示
+1. **配置 AI 模型**：前往「设置 → 模型与 API → 添加提供商」，选择厂商预设或自定义网关填写 API Key，选定模型与合适思考长度后点击「测试模型接口连接」。
+2. **连接书源与导入**：在「菠萝包」页面浏览/登录书架，或在「书架」中导入本地 `TXT / Markdown / EPUB` 书籍。
+3. **沉浸阅读 & 间贴**：打开任意书籍开读，点击段落气泡即可查看间贴和楼中楼吐槽；长按选段可唤出伴读解析或开启听书。
+4. **AI 续写 & 从零创作**：
+   - 阅读时通过底部工具栏进入「AI 续写工作台」，点选快速续写或结合长期大纲生成下一章；
+   - 切换「AI 助手 → 从零创作」，支持多选组合回复 AI 提问、自由构思开篇并一键入书架开启连载。
 
-1. 在「设置 → 添加提供商」中配置自己的模型 API Key，先执行连接测试。
-2. 在底部「菠萝包」页面登录账号，或直接打开书号／链接浏览公开作品。
-3. 点书架中的作品续读；目录、下载、导出和作品信息可从详情页或阅读器进入。
-4. 阅读中点击段落右侧的间贴气泡查看吐槽，点击“查看回复”展开楼中楼。
-5. 长按正文可调用划线问答、听书、续写或其他 AI 操作。
+---
 
-## 版本与验证
+## ⚖️ 免责声明与许可证
 
-当前版本为 **v0.32.0**，主要新增完整楼中楼回复、章节插图显示、段落级阅读进度记忆与书架追更检查。详细实现与接口验证记录见 [`docs/`](docs/)。
-
-## 免责声明
-
-本项目用于个人学习、阅读辅助和本机数据管理。使用者应遵守菠萝包用户协议、内容版权要求与当地法律。项目不绕过付费、不代理购买、不提供盗版内容，也不保证第三方接口长期稳定。第三方接口、账号策略和内容权限发生变化时，部分功能可能暂停或需要更新。
-
-## 许可证
-
-仓库现有代码按项目中的许可证文件发布；第三方内容、接口数据和用户账号数据不随本项目授权。
+本项目仅用于个人技术学习、阅读体验增强与本地数据管理。请遵守菠萝包轻小说及相关平台的用户协议与版权法规。项目不提供任何盗版资源、破解或付费绕过功能；当第三方接口或规则变更时，部分在线功能可能随上游变动受限。仓库源码按现有许可证约定发布，第三方接口与平台内容不随本项目授权。
