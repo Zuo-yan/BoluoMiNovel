@@ -3,3 +3,9 @@ Copyright Google Inc.
 Licensed under the Apache License, Version 2.0.
 The face is bundled so the Rust Android client can draw Chinese text
 without a Kotlin or Java text stack.
+
+Roboto-Regular.ttf
+Copyright 2011 Google Inc. All Rights Reserved.
+Licensed under the Apache License, Version 2.0.
+Droid Sans Fallback has no Latin, digits, or ASCII punctuation.
+Roboto is the fallback for those glyphs.

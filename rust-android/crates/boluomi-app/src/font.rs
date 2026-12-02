@@ -1,15 +1,17 @@
 //! Glyph rasterizer for the software frame.
-//! The bundled face is Droid Sans Fallback (Apache-2.0), which covers the
-//! Chinese UI and reader text without a Kotlin text stack.
+//! Chinese comes from Droid Sans Fallback. Latin, digits, and ASCII
+//! punctuation come from Roboto, because the fallback face has none of them.
+//! Both faces are Apache-2.0.
 
 use std::collections::HashMap;
 
 use ab_glyph::{Font, FontVec, PxScale};
 
-const FONT_BYTES: &[u8] = include_bytes!("../../../assets/fonts/DroidSansFallbackFull.ttf");
+const CJK_BYTES: &[u8] = include_bytes!("../../../assets/fonts/DroidSansFallbackFull.ttf");
+const LATIN_BYTES: &[u8] = include_bytes!("../../../assets/fonts/Roboto-Regular.ttf");
 
 pub struct Typeface {
-    font: FontVec,
+    fonts: Vec<FontVec>,
     cache: HashMap<(char, u16), Stamp>,
 }
 
@@ -24,12 +26,17 @@ struct Stamp {
 
 impl Typeface {
     pub fn bundled() -> Self {
-        let font = FontVec::try_from_vec(FONT_BYTES.to_vec()).expect("Droid Sans Fallback");
-        Self { font, cache: HashMap::new() }
+        let cjk = FontVec::try_from_vec(CJK_BYTES.to_vec()).expect("Droid Sans Fallback");
+        let latin = FontVec::try_from_vec(LATIN_BYTES.to_vec()).expect("Roboto");
+        Self { fonts: vec![cjk, latin], cache: HashMap::new() }
     }
 
     pub fn covers(&self, ch: char) -> bool {
-        self.font.glyph_id(ch).0 != 0
+        self.fonts.iter().any(|font| font.glyph_id(ch).0 != 0)
+    }
+
+    fn face_for(&self, ch: char) -> &FontVec {
+        self.fonts.iter().find(|font| font.glyph_id(ch).0 != 0).unwrap_or(&self.fonts[0])
     }
 
     pub fn advance(&mut self, ch: char, size: f32) -> f32 {
@@ -75,11 +82,15 @@ impl Typeface {
 
     fn raster(&self, ch: char, size: f32) -> Stamp {
         let scale = PxScale::from(size.max(8.0));
-        let id = self.font.glyph_id(ch);
-        let units = self.font.units_per_em().unwrap_or(1000.0);
-        let advance = self.font.h_advance_unscaled(id) * scale.x / units;
+        let font = self.face_for(ch);
+        let id = font.glyph_id(ch);
+        let units = font.units_per_em().unwrap_or(1000.0);
+        let advance = font.h_advance_unscaled(id) * scale.x / units;
+        if id.0 == 0 {
+            return Stamp { advance: advance.max(size * 0.5), left: 0, top: 0, width: 0, height: 0, coverage: Vec::new() };
+        }
         let glyph = id.with_scale(scale);
-        let Some(outlined) = self.font.outline_glyph(glyph) else {
+        let Some(outlined) = font.outline_glyph(glyph) else {
             return Stamp { advance: advance.max(size * 0.5), left: 0, top: 0, width: 0, height: 0, coverage: Vec::new() };
         };
         let bounds = outlined.px_bounds();
@@ -98,6 +109,19 @@ impl Typeface {
             width,
             height,
             coverage,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_faces_cover_cjk_latin_digits_and_punctuation() {
+        let face = Typeface::bundled();
+        for ch in ['书', '夜', '3', 'A', 'a', '·', ':', '.', '[', ']'] {
+            assert!(face.covers(ch), "missing glyph {ch}");
         }
     }
 }

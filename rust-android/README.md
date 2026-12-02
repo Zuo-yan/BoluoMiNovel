@@ -44,7 +44,7 @@ cargo run -p boluomi-android
 
 ## 选用的栈
 
-没有用 wgpu、egui 或 Slint。界面是一块软件帧缓冲，用 `ab_glyph` 画字，CJK 用随包的 Droid Sans Fallback。这样宿主测试不需要 GPU，Android 侧也不需要一套 C 图形栈。
+没有用 wgpu、egui 或 Slint。界面是一块软件帧缓冲，用 `ab_glyph` 画字。CJK 用随包的 Droid Sans Fallback，拉丁字母、数字和 ASCII 标点用随包的 Roboto，因为 Fallback 字库不含这些字形。这样宿主测试不需要 GPU，Android 侧也不需要一套 C 图形栈。
 
 Android 壳是 `android-activity` 0.6 的 NativeActivity，库类型是 `cdylib`。网络走 JNI 调用 `java.net.HttpURLConnection`，密钥走 Android Keystore 的 `AES/GCM/NoPadding`。没有引入 `ring` 或 `rustls`，交叉编译不必再带一套 C TLS。
 
@@ -59,7 +59,7 @@ Android 壳是 `android-activity` 0.6 的 NativeActivity，库类型是 `cdylib`
 | `apk/AndroidManifest.xml` | `aapt` 必须有清单才能声明 NativeActivity、权限、包名和 minSdk。`hasCode=false`，没有 Java 类。 |
 | `scripts/*-android-clang.sh` | rustc 调用 NDK clang 的链接包装，不是应用逻辑。 |
 | `scripts/assemble-apk.sh` | 把 cdylib、资源和清单打成 APK。 |
-| `assets/fonts/DroidSansFallbackFull.ttf` | 软件渲染没有系统字体 API。字体是 Apache-2.0，说明在旁边的 `NOTICE.txt`。 |
+| `assets/fonts/DroidSansFallbackFull.ttf`、`Roboto-Regular.ttf` | 软件渲染没有系统字体 API。两套字体都是 Apache-2.0，说明在旁边的 `NOTICE.txt`。 |
 | `assets/sf-map.json` | 原客户端已有的公开正文替换表，数据而不是代码。 |
 | `.cargo/config.toml` | 三个 Android 目标的链接器路径。 |
 

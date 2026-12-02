@@ -747,7 +747,7 @@ impl NovelApp {
     }
 
     pub fn prepare_cloud_start(&mut self, provider: &str) -> Outbound {
-        let challenge = Uuid::new_v4().to_string();
+        let challenge = cloud::login_challenge();
         let request = cloud::auth_start_request(provider, &challenge, None, None);
         self.store_cloud(request)
     }
@@ -1007,9 +1007,18 @@ impl NovelApp {
                 if book.chapter_index + 1 < book.chapters.len() {
                     book.chapter_index += 1;
                     book.anchor = ReadingAnchor::default();
+                } else {
+                    return;
                 }
             }
             self.repaginate();
+        } else if self.book().is_some_and(|book| book.chapter_index > 0) {
+            if let Some(book) = self.book_mut() {
+                book.chapter_index -= 1;
+                book.anchor = ReadingAnchor { paragraph: i32::MAX / 4, character: 0, scroll: 0 };
+            }
+            self.repaginate();
+            self.set_anchor_from_page();
         }
     }
 
@@ -1297,6 +1306,35 @@ mod tests {
 
     fn app() -> NovelApp {
         NovelApp::demo(390, 844)
+    }
+
+    #[test]
+    fn cloud_login_challenge_is_32_raw_bytes() {
+        let mut app = app();
+        let request = app.prepare_cloud_start("google");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let challenge = body["challenge"].as_str().unwrap();
+        assert_eq!(challenge.len(), 43);
+        assert!(challenge.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
+        assert!(request.url.ends_with("/v1/auth/start"));
+        assert_eq!(body["provider"], "google");
+    }
+
+    #[test]
+    fn turning_back_at_a_chapter_boundary_opens_the_previous_chapter() {
+        let mut app = app();
+        app.perform(Action::OpenBook(0));
+        let mut steps = 0;
+        while app.book().unwrap().chapter_index == 0 && steps < 20 {
+            app.perform(Action::Turn(true));
+            steps += 1;
+        }
+        assert_eq!(app.book().unwrap().chapter_index, 1);
+        assert_eq!(app.page, 0);
+        app.perform(Action::Turn(false));
+        assert_eq!(app.book().unwrap().chapter_index, 0);
+        assert_eq!(app.page + 1, app.pages.len());
+        assert!(app.pages[app.page].contains('玉') || app.pages[app.page].contains("雨夜"));
     }
 
     #[test]

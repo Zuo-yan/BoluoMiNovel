@@ -453,6 +453,11 @@ fn derive_key(passphrase: &str, salt: &[u8]) -> Result<Vec<u8>, ()> {
     Ok(key)
 }
 
+/// 32 raw bytes, base64url without padding. `/v1/auth/start` rejects anything else as `provider_unavailable`.
+pub fn login_challenge() -> String {
+    URL_SAFE_NO_PAD.encode(random_bytes(32))
+}
+
 pub fn random_bytes(size: usize) -> Vec<u8> {
     let mut bytes = vec![0u8; size];
     getrandom::getrandom(&mut bytes).expect("system entropy");

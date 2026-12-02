@@ -23,6 +23,28 @@ pub fn load_or_create_file_key(app: &AndroidApp) -> Option<[u8; 32]> {
     created.try_into().ok()
 }
 
+pub fn open_url(app: &AndroidApp, url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("只打开 https 链接".into());
+    }
+    with_env(app, |env| {
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let action = env.new_string("android.intent.action.VIEW").map_err(|error| error.to_string())?;
+        let url_value = env.new_string(url).map_err(|error| error.to_string())?;
+        let uri = env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&url_value)]).map_err(|error| error.to_string())?.l().map_err(|error| error.to_string())?;
+        let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V", &[JValue::Object(&action), JValue::Object(&uri)]).map_err(|error| error.to_string())?;
+        if let Err(error) = env.call_method(&activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&intent)]) {
+            let _ = env.exception_clear();
+            return Err(error.to_string());
+        }
+        if env.exception_check().map_err(|error| error.to_string())? {
+            let _ = env.exception_clear();
+            return Err("系统拒绝打开浏览器".into());
+        }
+        Ok(())
+    })
+}
+
 pub fn http(app: &AndroidApp, method: &str, url: &str, headers: &[(String, String)], body: &[u8]) -> Result<(i32, Vec<u8>), String> {
     with_env(app, |env| {
         let url_value = env.new_string(url).map_err(|error| error.to_string())?;
