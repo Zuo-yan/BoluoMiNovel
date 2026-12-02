@@ -88,9 +88,10 @@ object AppModule {
     @Singleton
     fun provideSfApi(
         transport: KtorSfTransport,
-        safetyStore: SfSafetyStore
+        safetyStore: SfSafetyStore,
+        @ApplicationScope scope: CoroutineScope
     ): SfApi {
-        val guard = SfRequestGuard(safetyStore.load(), safetyStore::save)
+        val guard = SfRequestGuard(safetyStore.load(), safetyStore::save, applicationScope = scope)
         return SfApi(transport, SfProtocol.COMPATIBLE_DEVICE, guard)
     }
 

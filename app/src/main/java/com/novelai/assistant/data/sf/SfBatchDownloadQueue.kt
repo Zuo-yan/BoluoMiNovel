@@ -41,8 +41,12 @@ data class SfQueuedBookTask(
     val status: SfQueueItemStatus = SfQueueItemStatus.QUEUED,
     val message: String = "等待下载",
     val enqueuedAt: Long = System.currentTimeMillis(),
-    val freeOnly: Boolean = false
+    val freeOnly: Boolean = false,
+    val paidAllowedIds: Set<String>? = null
 ) {
+    fun requiresFreeChapter(id: String): Boolean =
+        paidAllowedIds?.let { id !in it } ?: freeOnly
+
     val totalCount: Int get() = chapterIds.size
     val completedCount: Int get() = completedIds.size
     val processedCount: Int get() = (completedIds.size + failures.size).coerceAtMost(chapterIds.size)
@@ -222,12 +226,14 @@ class SfBatchDownloadQueue(
                     }
                     SfQueueItemStatus.QUEUED, SfQueueItemStatus.PAUSED, SfQueueItemStatus.RUNNING -> {
                         val mergedIds = (existing.chapterIds + cleanIds).distinct()
-                        val mergedFreeOnly = existing.freeOnly && freeOnly
-                        if (mergedIds.size > existing.chapterIds.size || mergedFreeOnly != existing.freeOnly) {
+                        val previousPaid = existing.chapterIds.filterNot(existing::requiresFreeChapter).toSet()
+                        val allowedPaid = if (freeOnly) previousPaid else previousPaid + cleanIds
+                        if (mergedIds.size > existing.chapterIds.size || allowedPaid != previousPaid) {
                             nextItems[existingIdx] = existing.copy(
                                 title = resolvedTitle,
                                 chapterIds = mergedIds,
-                                freeOnly = mergedFreeOnly
+                                freeOnly = allowedPaid.isEmpty(),
+                                paidAllowedIds = allowedPaid.takeIf { it.isNotEmpty() && it.size < mergedIds.size }
                             )
                             changed = true
                         }
@@ -380,6 +386,25 @@ class SfBatchDownloadQueue(
             prepareDrainLocked()
         }
         launchedJob?.start()
+    }
+
+    fun retryMissing(bookId: String) {
+        val job = synchronized(stateLock) {
+            val current = _state.value
+            if (current.circuitBroken || safetyState.value.blocked) return
+            val item = current.items.firstOrNull { it.bookId == bookId } ?: return
+            if (!item.isFinished || item.failures.isEmpty()) return
+            val queued = item.copy(
+                failures = emptyMap(),
+                status = SfQueueItemStatus.QUEUED,
+                message = "等待补下载"
+            )
+            val next = current.copy(items = current.items.map { if (it.bookId == bookId) queued else it })
+            _state.value = next
+            persistLocked(next)
+            if (next.running || next.paused) null else prepareDrainLocked()
+        }
+        job?.start()
     }
 
     fun removeBook(bookId: String) {
@@ -600,7 +625,11 @@ class SfBatchDownloadQueue(
      * @return true 表示本书处理完毕可继续下一本；false 表示已触发全局熔断或中止，立即停止整条队列。
      */
     private suspend fun processBook(runId: Int, bookId: String): Boolean {
-        val processedSet = HashSet<String>()
+        var cursor = 0
+        val finished = synchronized(stateLock) {
+            val item = _state.value.items.firstOrNull { it.bookId == bookId } ?: return false
+            item.completedIds.toHashSet().apply { addAll(item.failures.keys) }
+        }
         var consecutiveTransientFailures = 0
 
         while (true) {
@@ -612,14 +641,13 @@ class SfBatchDownloadQueue(
                 if (generation != runId) return@synchronized null
                 val current = _state.value
                 val item = current.items.firstOrNull { it.bookId == bookId } ?: return@synchronized null
-                val nextIndex = item.chapterIds.indexOfFirst { id ->
-                    id !in processedSet && id !in item.completedIds && id !in item.failures
-                }
-                if (nextIndex >= 0) {
+                while (cursor < item.chapterIds.size && item.chapterIds[cursor] in finished) cursor++
+                if (cursor < item.chapterIds.size) {
+                    val chapterId = item.chapterIds[cursor]
                     NextChapterStep(
-                        chapterId = item.chapterIds[nextIndex],
-                        index = nextIndex,
-                        freeOnly = item.freeOnly
+                        chapterId = chapterId,
+                        index = cursor++,
+                        freeOnly = item.requiresFreeChapter(chapterId)
                     )
                 } else {
                     val updatedItems = current.items.map { existing ->
@@ -627,7 +655,7 @@ class SfBatchDownloadQueue(
                             val doneMsg = if (existing.failures.isEmpty()) {
                                 "下载完成：共 ${existing.completedIds.size} 章"
                             } else {
-                                "下载完成：成功 ${existing.completedIds.size} 章，未购或跳过 ${existing.failures.size} 章"
+                                "下载结束：已保存 ${existing.completedIds.size} 章，缺少 ${existing.failures.size} 章"
                             }
                             existing.copy(status = SfQueueItemStatus.COMPLETED, message = doneMsg)
                         } else {
@@ -646,7 +674,6 @@ class SfBatchDownloadQueue(
             }
 
             val chapterId = step.chapterId
-            processedSet += chapterId
 
             if (downloader.isCached(chapterId)) {
                 downloader.markDownloaded(chapterId)

@@ -3,6 +3,7 @@ package com.novelai.assistant.data.sf
 import android.content.ContentResolver
 import android.net.Uri
 import com.novelai.assistant.data.db.BookEntity
+import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.db.ChapterEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,8 @@ object BookExporter {
 
     private fun prepareExport(selected: List<ChapterEntity>, allowPartial: Boolean): PreparedExport {
         require(selected.isNotEmpty()) { "没有可导出的章节" }
-        val ordered = selected.sortedBy { it.chapterIndex }
+        val ordered = selected.distinctBy { it.id }
+            .sortedWith(compareBy<ChapterEntity> { it.chapterIndex }.thenBy { it.id })
         val missing = ordered.filter { it.content.isBlank() }
         require(allowPartial || missing.isEmpty()) { "存在缺章，请先确认是否导出不完整版本" }
         val ready = ordered.filter { it.content.isNotBlank() }
@@ -153,16 +155,17 @@ object BookExporter {
         return PreparedExport(ready = ready, missing = missing, notice = notice)
     }
 
-    internal fun splitBodyAndAuthorNote(content: String): SplitChapterSections {
+    internal fun splitBodyAndAuthorNote(content: String, preserveSpacing: Boolean = false): SplitChapterSections {
         val rawLines = content.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val markerIdx = rawLines.indexOfFirst { it.trim().startsWith(AUTHOR_NOTE_MARKER) }
         if (markerIdx < 0) {
             return SplitChapterSections(
-                bodyLines = rawLines.filter { it.isNotBlank() },
+                bodyLines = if (preserveSpacing) rawLines else rawLines.filter { it.isNotBlank() },
                 authorNoteLines = emptyList()
             )
         }
-        val bodyLines = rawLines.subList(0, markerIdx).filter { it.isNotBlank() }
+        val body = rawLines.subList(0, markerIdx)
+        val bodyLines = if (preserveSpacing) body else body.filter { it.isNotBlank() }
         val noteLines = mutableListOf<String>()
         val firstNoteRemainder = rawLines[markerIdx]
             .trim()
@@ -173,8 +176,8 @@ object BookExporter {
             noteLines += firstNoteRemainder
         }
         for (i in (markerIdx + 1) until rawLines.size) {
-            val line = rawLines[i].trim()
-            if (line.isNotEmpty()) {
+            val line = if (preserveSpacing) rawLines[i] else rawLines[i].trim()
+            if (preserveSpacing || line.isNotEmpty()) {
                 noteLines += line
             }
         }
@@ -198,8 +201,14 @@ object BookExporter {
             writer.appendLine("$heading${book.title}").appendLine(book.author).appendLine()
             if (notice.isNotBlank()) writer.appendLine(notice).appendLine()
             ready.forEachIndexed { index, chapter ->
-                writer.appendLine("${if (isMarkdown) "## " else ""}${chapter.title}").appendLine()
-                val sections = splitBodyAndAuthorNote(chapter.content)
+                val title = if (format == BookExportFormat.TXT && book.sourceType == BookSourceType.BOLUOBAO) {
+                    val name = chapter.title.lineSequence().joinToString(" ").trim()
+                    val headingNumber = "第${chapter.chapterIndex + 1}章"
+                    if (name == headingNumber || name.startsWith("$headingNumber ")) name
+                    else headingNumber + if (name.isEmpty()) "" else " $name"
+                } else chapter.title
+                writer.appendLine("${if (isMarkdown) "## " else ""}$title").appendLine()
+                val sections = splitBodyAndAuthorNote(chapter.content, preserveSpacing = !isMarkdown)
                 sections.bodyLines.forEach { line ->
                     writer.appendLine(replaceIllustrationTagsPlain(line))
                 }

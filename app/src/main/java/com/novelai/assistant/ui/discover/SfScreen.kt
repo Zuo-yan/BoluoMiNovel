@@ -174,6 +174,9 @@ internal fun SfLoginDialog(
 fun SfTaskCard(
     task: SfDownloadTask,
     safety: SfSafetyState,
+    chapterTitles: Map<String, String>,
+    onRetryMissing: () -> Unit,
+    canRetryMissing: Boolean,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onAcknowledgeCooldown: () -> Unit,
@@ -208,10 +211,17 @@ fun SfTaskCard(
                         onClick = onPause,
                         filled = false
                     )
-                } else {
+                } else if (task.paused) {
                     GlassCapsuleButton(
-                        text = if (task.paused) "继续下载" else "重试未完成章节",
+                        text = "继续下载",
                         onClick = onResume,
+                        filled = true
+                    )
+                } else if (canRetryMissing && task.failures.isNotEmpty()) {
+                    GlassCapsuleButton(
+                        text = "补下载缺章",
+                        onClick = onRetryMissing,
+                        enabled = !safety.blocked,
                         filled = true
                     )
                 }
@@ -224,7 +234,7 @@ fun SfTaskCard(
             if (expanded) {
                 task.failures.entries.take(50).forEach { (id, error) ->
                     Text(
-                        text = "章节 ${id.substringAfterLast(':')}：$error",
+                        text = "${chapterTitles[id]?.takeIf { it.isNotBlank() } ?: "章节 ${id.substringAfterLast(':')}"}：$error",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -475,17 +485,18 @@ fun SfBookToolsDialog(
     viewModel: SfBookToolsViewModel = hiltViewModel(key = "sf-tools")
 ) {
     LaunchedEffect(bookId) { viewModel.selectLocal(bookId) }
-    val book by viewModel.book.collectAsStateWithLifecycle()
-    val chapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val observedBook by viewModel.book.collectAsStateWithLifecycle()
+    val book = observedBook?.takeIf { it.id == bookId }
+    val observedChapters by viewModel.chapters.collectAsStateWithLifecycle()
+    val chapters = remember(observedChapters, bookId) { observedChapters.filter { it.bookId == bookId } }
     val exporting by viewModel.exporting.collectAsStateWithLifecycle()
     val exportProgress by viewModel.exportProgress.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val successMessage by viewModel.successMessage.collectAsStateWithLifecycle()
     val queue by viewModel.queue.collectAsStateWithLifecycle()
     val safety by viewModel.safety.collectAsStateWithLifecycle()
-    val currentBookTask = remember(queue, bookId) {
-        queue.items.firstOrNull { it.bookId == bookId }?.toLegacyTask(queue.running)
-    }
+    val currentItem = queue.items.firstOrNull { it.bookId == bookId }
+    val chapterTitles = remember(chapters) { chapters.associate { it.id to it.title } }
     val otherActiveBook = remember(queue, bookId) {
         queue.activeItem?.takeIf { it.bookId != bookId && queue.running }
     }
@@ -495,6 +506,14 @@ fun SfBookToolsDialog(
     var includeIllustrations by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<ExportChoice?>(null) }
     var confirmPartial by remember { mutableStateOf<ExportChoice?>(null) }
+    val begin = from.toIntOrNull()
+    val end = to.toIntOrNull()
+    val selected = remember(chapters, begin, end) {
+        if (begin != null && end != null && begin in 1..end && end <= chapters.size) {
+            chapters.subList(begin - 1, end)
+        } else emptyList()
+    }
+    val missingCount = remember(selected) { selected.count { it.content.isBlank() } }
 
     fun result(uri: Uri?) {
         val choice = pending
@@ -585,31 +604,32 @@ fun SfBookToolsDialog(
                 val enqueueOnly = queue.running || queue.paused || queue.circuitBroken
                 GlassCapsuleButton(
                     text = if (enqueueOnly) "加入下载队列" else "下载所选章节",
-                    onClick = {
-                        val b = from.toIntOrNull() ?: 0
-                        val e = to.toIntOrNull() ?: 0
-                        if (enqueueOnly) viewModel.enqueueDownload(b, e) else viewModel.download(b, e)
-                    },
+                    onClick = { viewModel.enqueueDownload(bookId, selected.map { it.id }) },
                     filled = true,
-                    enabled = chapters.isNotEmpty(),
+                    enabled = selected.isNotEmpty() && !safety.blocked,
                     icon = if (enqueueOnly) Icons.Rounded.Queue else Icons.Rounded.Download,
                     modifier = Modifier.weight(1f)
                 )
             }
             Text(
                 text = when {
-                    queue.circuitBroken -> "当前批量队列已触发风控/限流熔断暂停，新选章节将仅加入排队，待手动恢复后下载。"
+                    safety.blocked -> safety.message.ifBlank { "下载请求暂时受限，请稍后恢复队列。" }
+                    queue.circuitBroken -> "队列已自动暂停，恢复后继续下载。"
                     queue.paused -> "当前批量队列已暂停，新选章节将加入排队，恢复队列后自动继续。"
                     otherActiveBook != null -> "队列正在下载《${otherActiveBook.title}》，本书将按顺序自动排队下载。"
-                    else -> "只获取免费及账号已购正文。已下载章节会被复用；遇风控、限流或登录失效将自动熔断暂停队列。"
+                    selected.isNotEmpty() -> "所选 ${selected.size} 章 · 正文已就绪 ${selected.size - missingCount} 章 · 缺少 $missingCount 章"
+                    else -> "请选择有效的章节范围"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (queue.circuitBroken) MaterialTheme.colorScheme.error else secondaryColor
             )
-            currentBookTask?.let { bookTask ->
+            currentItem?.let { item ->
                 SfTaskCard(
-                    task = bookTask,
+                    task = item.toLegacyTask(queue.running),
                     safety = safety,
+                    chapterTitles = chapterTitles,
+                    onRetryMissing = { viewModel.downloads.retryMissing(bookId) },
+                    canRetryMissing = item.isFinished && !queue.circuitBroken,
                     onPause = { viewModel.downloads.pause() },
                     onResume = { viewModel.downloads.resume() },
                     onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
@@ -673,20 +693,9 @@ fun SfBookToolsDialog(
                 text = "导出为 ${selectedFormat.extension.uppercase()}",
                 icon = Icons.Rounded.FileUpload,
                 filled = true,
-                enabled = !exporting && pending == null && chapters.isNotEmpty(),
+                enabled = !exporting && pending == null && selected.isNotEmpty(),
                 onClick = {
-                    val begin = from.toIntOrNull() ?: 0
-                    val end = to.toIntOrNull() ?: 0
-                    if (begin < 1 || end < begin || end > chapters.size) {
-                        viewModel.showError("章节范围无效")
-                        return@GlassCapsuleButton
-                    }
-                    val selected = chapters.subList(begin - 1, end)
-                    if (selected.none { it.content.isNotBlank() }) {
-                        viewModel.showError("请先下载所选章节")
-                        return@GlassCapsuleButton
-                    }
-                    val partial = selected.any { it.content.isBlank() }
+                    val partial = missingCount > 0
                     val safeTitle = book?.title.orEmpty().replace(Regex("[\\\\/:*?\"<>|]"), "_")
                     val name = "${safeTitle}_${begin}-${end}${if (partial) "_不完整" else ""}.${selectedFormat.extension}"
                     val choice = ExportChoice(
@@ -733,13 +742,14 @@ fun SfBookToolsDialog(
     }
 
     confirmPartial?.let { choice ->
-        val missing = chapters.filter { it.id in choice.ids && it.content.isBlank() }
+        val choiceIds = remember(choice) { choice.ids.toHashSet() }
+        val missing = remember(chapters, choiceIds) { chapters.filter { it.id in choiceIds && it.content.isBlank() } }
         AdaptiveGlassDialog(
             onDismissRequest = { confirmPartial = null }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "所选范围缺少 ${missing.size} 章",
+                    text = if (missing.isEmpty()) "所选章节已就绪" else "所选范围缺少 ${missing.size} 章",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = titleColor
@@ -752,7 +762,7 @@ fun SfBookToolsDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "仅导出已取得正文的章节，并在文件中附上缺章说明。",
+                        text = "缺章会在导出文件中列出。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = secondaryColor
                     )
@@ -769,14 +779,25 @@ fun SfBookToolsDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     GlassCapsuleButton(
-                        text = "返回下载",
-                        onClick = { confirmPartial = null },
+                        text = "补下载缺章",
+                        enabled = missing.isNotEmpty() && !safety.blocked,
+                        onClick = {
+                            confirmPartial = null
+                            viewModel.enqueueDownload(bookId, missing.map { it.id })
+                        },
                         filled = false,
                         modifier = Modifier.weight(1f)
                     )
                     GlassCapsuleButton(
-                        text = "导出不完整版本",
-                        onClick = { confirmPartial = null; launch(choice) },
+                        text = if (missing.isEmpty()) "继续导出" else "导出不完整版本",
+                        enabled = missing.size < choice.ids.size,
+                        onClick = {
+                            confirmPartial = null
+                            val output = if (missing.isEmpty()) {
+                                choice.copy(partial = false, name = choice.name.replace("_不完整.${choice.format.extension}", ".${choice.format.extension}"))
+                            } else choice
+                            launch(output)
+                        },
                         filled = true,
                         modifier = Modifier.weight(1.2f)
                     )

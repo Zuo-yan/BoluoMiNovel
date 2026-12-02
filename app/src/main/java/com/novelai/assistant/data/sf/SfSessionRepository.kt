@@ -184,8 +184,11 @@ class SfSessionRepository @Inject constructor(
         fromPocketId: String,
         toPocketId: String
     ): SfCloudShelfResult = lock.withLock {
-        api.moveBookBetweenCloudShelves(cookie, novelId, fromPocketId, toPocketId).also { result ->
-            if (result.success) _cloudShelfRevision.value++
+        var targetConfirmed = false
+        try {
+            api.moveBookBetweenCloudShelves(cookie, novelId, fromPocketId, toPocketId) { targetConfirmed = true }
+        } finally {
+            if (targetConfirmed) _cloudShelfRevision.value++
         }
     }
 

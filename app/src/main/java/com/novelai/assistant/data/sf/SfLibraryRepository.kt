@@ -10,6 +10,26 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal fun reconcileSfCatalog(
+    bookId: String,
+    remote: List<SfRemoteChapter>,
+    local: List<ChapterEntity>
+): List<ChapterEntity> {
+    val previous = local.associateBy { it.id }
+    val current = remote.distinctBy { it.id }.mapIndexed { index, chapter ->
+        val id = "$bookId:${chapter.id}"
+        previous[id]?.copy(chapterIndex = index, title = chapter.title, remoteId = chapter.id, isPaid = chapter.paid)
+            ?: ChapterEntity(id, bookId, index, chapter.title, "", ChapterOriginType.ORIGINAL,
+                remoteId = chapter.id, isPaid = chapter.paid)
+    }
+    val currentIds = current.mapTo(HashSet()) { it.id }
+    // Keep chapters left out of the current catalog because their existing IDs may have saved text and bookmarks.
+    val retained = local.filterNot { it.id in currentIds }
+        .sortedWith(compareBy<ChapterEntity> { it.chapterIndex }.thenBy { it.id })
+        .mapIndexed { index, chapter -> chapter.copy(chapterIndex = current.size + index) }
+    return current + retained
+}
+
 /**
  * 单章增量差分条目（纯数据模型，便于在纯 JVM 单测中直接验证）。
  */
@@ -161,19 +181,19 @@ class SfLibraryRepository @Inject constructor(
         val bookId = "sf:$remoteId"
         db.withTransaction {
             val previous = db.bookDao().getById(bookId)
-            val old = db.chapterDao().getByBook(bookId).associateBy { it.id }
-            val chapters = catalog.chapters.mapIndexed { i, chapter ->
-                val id = "$bookId:${chapter.id}"
-                old[id]?.copy(chapterIndex = i, title = chapter.title, remoteId = chapter.id, isPaid = chapter.paid)
-                    ?: ChapterEntity(id, bookId, i, chapter.title, "", ChapterOriginType.ORIGINAL,
-                        remoteId = chapter.id, isPaid = chapter.paid)
-            }
-            db.chapterDao().insertAll(chapters)
-            val extra = old.values.filter { it.remoteId == null }.sortedBy { it.chapterIndex }
-            extra.forEachIndexed { i, c -> db.chapterDao().update(c.copy(chapterIndex = chapters.size + i)) }
-            val count = db.chapterDao().countByBook(bookId)
+            val old = db.chapterDao().getByBook(bookId)
+            val chapters = reconcileSfCatalog(bookId, catalog.chapters, old)
+            val oldById = old.associateBy { it.id }
+            db.chapterDao().insertAll(chapters.filter { it != oldById[it.id] })
+            val oldPosition = previous?.currentReadingChapterIndex
+            val lastReadId = if ((previous?.lastReadAt ?: 0L) > 0) {
+                old.firstOrNull { it.chapterIndex == oldPosition }?.id
+            } else null
+            val updatedPosition = chapters.firstOrNull { it.id == lastReadId }?.chapterIndex
+            val count = chapters.size
             db.bookDao().insert(previous?.copy(title = catalog.title, author = catalog.author,
-                coverUri = previous.coverUri ?: catalog.cover, totalChapters = count)
+                coverUri = previous.coverUri ?: catalog.cover, totalChapters = count,
+                currentReadingChapterIndex = updatedPosition ?: oldPosition ?: 0)
                 ?: BookEntity(bookId, catalog.title, catalog.author, catalog.cover,
                     "https://book.sfacg.com/Novel/$remoteId/", BookSourceType.BOLUOBAO, count, inBookshelf = false))
         }
@@ -211,7 +231,8 @@ class SfLibraryRepository @Inject constructor(
         syncCatalogToDb(remoteId, catalog)
 
         val currentBook = db.bookDao().getById(bookId)
-        val syncedChapters = db.chapterDao().getByBook(bookId).filter { it.remoteId != null }
+        val remoteIds = catalog.chapters.mapTo(HashSet()) { it.id }
+        val syncedChapters = db.chapterDao().getByBook(bookId).filter { it.remoteId in remoteIds }
         val cachedNow = syncedChapters
             .filter { it.content.isNotBlank() || it.downloaded }
             .map { it.id }

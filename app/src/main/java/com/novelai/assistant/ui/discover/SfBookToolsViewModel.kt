@@ -82,41 +82,13 @@ class SfBookToolsViewModel @Inject constructor(
         _error.value = message
     }
 
-    fun download(from: Int, to: Int) {
-        val id = selectedBook.value ?: return
-        val list = chapters.value
-        if (from < 1 || to < from || to > list.size) {
-            showError("章节范围应在 1 到 ${list.size} 之间")
-            return
-        }
-        val ids = list.subList(from - 1, to).map { it.id }
+    fun enqueueDownload(bookId: String, ids: List<String>) {
+        if (selectedBook.value != bookId || ids.isEmpty()) return
         _error.value = null
         _successMessage.value = null
         viewModelScope.launch {
             try {
-                downloads.start(id, ids)
-                _successMessage.value = "已开始/加入下载队列（共 ${ids.size} 章）"
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                showError(e.message ?: "无法开始下载")
-            }
-        }
-    }
-
-    fun enqueueDownload(from: Int, to: Int) {
-        val id = selectedBook.value ?: return
-        val list = chapters.value
-        if (from < 1 || to < from || to > list.size) {
-            showError("章节范围应在 1 到 ${list.size} 之间")
-            return
-        }
-        val ids = list.subList(from - 1, to).map { it.id }
-        _error.value = null
-        _successMessage.value = null
-        viewModelScope.launch {
-            try {
-                val added = downloads.enqueueBook(id, ids, book.value?.title)
+                val added = downloads.enqueueBook(bookId, ids)
                 _successMessage.value = if (added) {
                     "已加入批量下载队列（共 ${ids.size} 章）"
                 } else {

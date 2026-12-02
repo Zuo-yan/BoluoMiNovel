@@ -24,6 +24,7 @@ import com.novelai.assistant.data.sf.SfRemoteChapter
 import com.novelai.assistant.data.sf.SfSafetyState
 import com.novelai.assistant.data.sf.SfUpdateCheckStore
 import com.novelai.assistant.data.sf.ShelfUpdate
+import com.novelai.assistant.data.sf.reconcileSfCatalog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -404,6 +405,38 @@ class SfBatch2OfflineExportTest {
         assertTrue(md.contains("> 明天继续加更。"))
     }
 
+    @Test
+    fun catalogRefreshPreservesOldContentAndUsesUniqueOrderedPositions() {
+        val moved = chapter(1, "已下载正文", downloaded = true)
+        val absent = chapter(0, "目录已移除，但正文仍可离线读")
+        val local = chapter(2, "AI 草稿").copy(id = "branch", remoteId = null)
+        val remote = listOf(
+            SfRemoteChapter(moved.remoteId!!, "改名的章节", false, "卷一"),
+            SfRemoteChapter("4", "新章", true, "卷二")
+        )
+        val result = reconcileSfCatalog(testBook.id, remote, listOf(moved, absent, local))
+        assertEquals(listOf(moved.id, "${testBook.id}:4", absent.id, local.id), result.map { it.id })
+        assertEquals(listOf(0, 1, 2, 3), result.map { it.chapterIndex })
+        assertEquals(moved.copy(chapterIndex = 0, title = "改名的章节"), result.first())
+        assertEquals(absent.content, result[2].content)
+    }
+
+    @Test
+    fun txtKeepsOriginalParagraphSpacingAndUsesCatalogPositions() {
+        val opening = chapter(0, "　　原文第一段。\n\n原文第二段。").copy(title = "晚风")
+        val missing = chapter(1, "").copy(title = "暂不可读")
+        val ending = chapter(2, "后续正文。").copy(title = "第3章 星光")
+        val out = ByteArrayOutputStream()
+        BookExporter.write(out, testBook, listOf(ending, missing, opening, opening), BookExportFormat.TXT, true)
+        val txt = out.toString("UTF-8").replace("\r\n", "\n")
+        assertTrue(txt.contains("不完整版本：缺少 1 章"))
+        assertTrue(txt.contains("2. 暂不可读"))
+        assertTrue(txt.contains("第1章 晚风\n\n　　原文第一段。\n\n原文第二段。"))
+        assertTrue(txt.indexOf("第1章 晚风") < txt.indexOf("第3章 星光"))
+        assertEquals(1, Regex("第1章 晚风").findAll(txt).count())
+        assertFalse(txt.contains("第3章 第3章"))
+    }
+
     // ==================== (b) 增量追更差分计算与并发回写防覆盖 ====================
 
     @Test
@@ -526,7 +559,7 @@ class SfBatch2OfflineExportTest {
             val storage = InMemoryQueueStorage()
             val safety = MutableStateFlow(SfSafetyState())
             val cached = mutableSetOf("sf:1:c1")
-            val paidNow = mutableSetOf("sf:2:b1") // 模拟入队后执行前该章转为 VIP
+            val paidNow = setOf("sf:2:b1", "sf:2:b2")
             val downloadedOrder = CopyOnWriteArrayList<String>()
 
             val queue = SfBatchDownloadQueue(
@@ -554,6 +587,7 @@ class SfBatch2OfflineExportTest {
             assertFalse(queue.enqueueBook("sf:1", "书A", listOf("sf:1:c1", "sf:1:c2"), autoStart = false, freeOnly = true))
             assertTrue(queue.enqueueBook("sf:1", "书A", listOf("sf:1:c2", "sf:1:c3"), autoStart = false, freeOnly = true))
             assertTrue(queue.enqueueBook("sf:2", "书B", listOf("sf:2:b1", "sf:2:b2"), autoStart = false, freeOnly = true))
+            assertTrue(queue.enqueueBook("sf:2", "书B", listOf("sf:2:b2"), autoStart = false))
 
             assertEquals(2, queue.state.value.items.size)
             assertEquals(listOf("sf:1:c1", "sf:1:c2", "sf:1:c3"), queue.state.value.items[0].chapterIds)
@@ -567,6 +601,44 @@ class SfBatch2OfflineExportTest {
             assertEquals(2, queue.state.value.completedCount)
             assertTrue("sf:2:b1" in queue.state.value.items[1].failures)
             assertNotNull(storage.raw)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun retryMissingOnlyRequestsFailedChaptersOfSelectedBook() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val requested = CopyOnWriteArrayList<String>()
+            val completedA = "sf:1:1"
+            val missingA = "sf:1:2"
+            val missingB = "sf:2:1"
+            val storage = InMemoryQueueStorage()
+            storage.write(Json.encodeToString(SfDownloadQueueState(items = listOf(
+                SfQueuedBookTask("sf:1", "书一", listOf(completedA, missingA), listOf(completedA),
+                    mapOf(missingA to "连接中断"), SfQueueItemStatus.COMPLETED),
+                SfQueuedBookTask("sf:2", "书二", listOf(missingB),
+                    failures = mapOf(missingB to "连接中断"), status = SfQueueItemStatus.COMPLETED)
+            ))))
+            val queue = SfBatchDownloadQueue(
+                downloader = object : SfChapterDownloader {
+                    override suspend fun isCached(chapterId: String) = false
+                    override suspend fun markDownloaded(chapterId: String) = Unit
+                    override suspend fun downloadChapter(chapterId: String) { requested += chapterId }
+                },
+                storage = storage,
+                safetyState = MutableStateFlow(SfSafetyState()),
+                scope = scope,
+                ioDispatcher = Dispatchers.Default,
+                delayProvider = {}
+            )
+            queue.retryMissing("sf:1")
+            queue.awaitIdle()
+            assertEquals(listOf(missingA), requested.toList())
+            assertEquals(listOf(completedA, missingA), queue.state.value.items[0].completedIds)
+            assertTrue(queue.state.value.items[0].failures.isEmpty())
+            assertEquals(setOf(missingB), queue.state.value.items[1].failures.keys)
         } finally {
             scope.cancel()
         }

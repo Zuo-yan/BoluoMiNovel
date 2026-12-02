@@ -219,6 +219,8 @@ class SfDownloadManager @Inject constructor(
 
     fun resumeQueue() = queueEngine.resume()
 
+    fun retryMissing(bookId: String) = queueEngine.retryMissing(bookId)
+
     fun removeBook(bookId: String) = queueEngine.removeBook(bookId)
 
     fun clearCompleted() = queueEngine.clearCompleted()

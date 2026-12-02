@@ -505,6 +505,10 @@ class SfBatch3InteractTest {
             controller.updateCommentDraft("第一章在途间贴")
             controller.submitComment(ch1)
             assertTrue(controller.postingComment.value)
+            controller.open(ch1, sort = "hot", row = 2)
+            assertTrue(controller.postingComment.value)
+            controller.submitComment(ch1)
+            assertTrue(controller.postingComment.value)
 
             // 切到第二章并立即发新间贴
             controller.clearCommentCounts()

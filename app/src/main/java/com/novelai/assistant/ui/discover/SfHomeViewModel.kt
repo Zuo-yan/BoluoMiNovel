@@ -454,14 +454,21 @@ class SfHomeViewModel @Inject constructor(
         signTasksJob = viewModelScope.launch {
             _accountTools.update { it.copy(signTasksLoading = true, signTasksError = null) }
             try {
-                val calendar = session.signCalendar()
                 var taskErr: String? = null
+                val calendar = try {
+                    session.signCalendar()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    taskErr = e.message ?: "签到状态加载失败"
+                    null
+                }
                 val tasks = try {
                     session.dailyTasks()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    taskErr = e.message
+                    taskErr = listOfNotNull(taskErr, e.message ?: "每日任务加载失败").distinct().joinToString("\n")
                     emptyList()
                 }
                 _accountTools.update {

@@ -62,10 +62,10 @@ interface ChapterDao {
     @Query("SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM chapters WHERE remoteId IS NOT NULL AND downloaded = 0")
     fun observeCacheBytes(): Flow<Long>
 
-    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC, id ASC")
     fun observeByBook(bookId: String): Flow<List<ChapterEntity>>
 
-    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC")
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC, id ASC")
     suspend fun getByBook(bookId: String): List<ChapterEntity>
 
     @Query("SELECT * FROM chapters WHERE id = :id")

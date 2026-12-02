@@ -711,11 +711,11 @@ class SfApi(
         return try {
             SfProtocol.parseSignCalendar(request("user/newSign", cookie).first)
         } catch (e: SfException) {
-            if (!isUnsupportedStatusError(e)) throw e
+            if (e.kind != SfFailureKind.INVALID) throw e
             try {
                 SfProtocol.parseSignCalendar(request("user/signInfo", cookie).first)
             } catch (fallbackError: SfException) {
-                if (isUnsupportedStatusError(fallbackError)) {
+                if (fallbackError.kind == SfFailureKind.INVALID) {
                     SfSignCalendarState(
                         supported = false,
                         fallbackMessage = "当前账号接口暂不支持签到日历详情，可直接点击下方按钮完成今日签到"
@@ -779,7 +779,8 @@ class SfApi(
         cookie: String,
         novelId: String,
         fromPocketId: String,
-        toPocketId: String
+        toPocketId: String,
+        onTargetConfirmed: () -> Unit = {}
     ): SfCloudShelfResult {
         requireLoginCookie(cookie)
         val numId = novelId.removePrefix("sf:").toIntOrNull() ?: throw SfException(SfFailureKind.INVALID, "无效书号")
@@ -788,7 +789,7 @@ class SfApi(
             return SfCloudShelfResult(SfCloudShelfAddition.ALREADY_PRESENT, "该书已在当前分组")
         }
         val addBody = buildJsonObject { put("novelId", numId) }.toString()
-        return guard.requestWrite("pockets/$toPocketId/novels") {
+        guard.requestWrite("pockets/$toPocketId/novels") {
             try {
                 executeHttp("pockets/$toPocketId/novels", cookie, body = addBody, method = "POST")
             } catch (e: SfException) {
@@ -797,10 +798,15 @@ class SfApi(
                     throw e
                 }
             }
-            executeHttp("pockets/$fromPocketId/novels/$numId", cookie, body = null, method = "DELETE")
             embeddedShelves = embeddedShelves - fromPocketId - toPocketId
-            SfCloudShelfResult(SfCloudShelfAddition.ADDED, "已移动至目标书架分组")
         }
+        onTargetConfirmed()
+        val removePath = "pockets/$fromPocketId/novels/$numId"
+        guard.requestWrite(removePath, waitForCooldown = true) {
+            executeHttp(removePath, cookie, body = null, method = "DELETE")
+            embeddedShelves = embeddedShelves - fromPocketId - toPocketId
+        }
+        return SfCloudShelfResult(SfCloudShelfAddition.ADDED, "已移动至目标书架分组")
     }
 
     suspend fun readingHistory(cookie: String, page: Int = 1, size: Int = 20): List<SfReadingFootprint> {

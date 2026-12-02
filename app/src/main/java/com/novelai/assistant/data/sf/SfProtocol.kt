@@ -686,7 +686,9 @@ object SfProtocol {
         val sum = items.filterNot { it.isExpired }.sumOf { it.remainAmount }.takeIf { items.isNotEmpty() } ?: totalFallback
         return SfCouponSummary(
             items = items,
-            totalCoupons = maxOf(sum, totalFallback),
+            totalCoupons = (data as? JsonObject)
+                ?.firstInt("couponsRemain", "coupons", "totalCoupon", "total")
+                ?.coerceAtLeast(0) ?: maxOf(sum, totalFallback),
             detailsSupported = true,
             fallbackMessage = null
         )
@@ -696,9 +698,11 @@ object SfProtocol {
         val obj = data as? JsonObject
             ?: throw SfException(SfFailureKind.INVALID, "签到状态格式已变化")
         val exp = obj.obj("expand")
-        val signedToday = obj.flag("isSigned") || obj.flag("signedToday") ||
-            obj.flag("todaySigned") || obj.flag("isSign") ||
-            exp.flag("isSigned") || exp.flag("signedToday")
+        val signKeys = listOf("isSigned", "signedToday", "todaySigned", "isSign")
+        val signSource = listOf(obj, exp).firstOrNull { source ->
+            signKeys.any { source.text(it).lowercase() in setOf("true", "false", "1", "0") }
+        } ?: throw SfException(SfFailureKind.INVALID, "签到响应缺少今日状态")
+        val signedToday = signKeys.any(signSource::flag)
         val continuousDays = obj.firstInt("continuousDays", "continueDays", "serialDays", "signDays", "days")
             ?: exp.firstInt("continuousDays", "continueDays", "signDays")
             ?: 0
@@ -808,12 +812,10 @@ object SfProtocol {
             val novelId = novel.text("novelId").ifBlank { obj.text("novelId") }.ifBlank { novel.text("id") }
             if (!novelId.matches(Regex("\\d+"))) return@mapNotNull null
             val chapterObj = (obj["lastReadChapter"] as? JsonObject) ?: (exp["lastReadChapter"] as? JsonObject)
-            val chapterId = chapterObj?.text("chapId")?.ifBlank { obj.text("chapId") }?.ifBlank { obj.text("lastReadChapId") }
-                ?.takeIf { it.matches(Regex("\\d+")) }
-            val chapterTitle = chapterObj?.text("title")?.ifBlank { chapterObj.text("chapName") }
-                ?.ifBlank { obj.text("chapTitle") }?.ifBlank { obj.text("chapName") }
-                ?.ifBlank { obj.text("lastReadChapName") }
-                .orEmpty()
+            val chapterId = chapterObj?.text("chapId").orEmpty().ifBlank { obj.text("chapId") }
+                .ifBlank { obj.text("lastReadChapId") }.takeIf { it.matches(Regex("\\d+")) }
+            val chapterTitle = chapterObj?.text("title").orEmpty().ifBlank { chapterObj?.text("chapName").orEmpty() }
+                .ifBlank { obj.text("chapTitle") }.ifBlank { obj.text("chapName") }.ifBlank { obj.text("lastReadChapName") }
             val readAt = formatSfTimestamp(
                 obj.text("readDate"),
                 obj.text("lastReadTime"),

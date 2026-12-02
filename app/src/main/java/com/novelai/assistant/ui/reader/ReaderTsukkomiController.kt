@@ -265,7 +265,7 @@ class ReaderTsukkomiController(
     private var commentsPage = 0
     private var openGeneration = 0L
     private var activeChapterRemoteId: String? = null
-    private var commentSubmitGeneration = 0L
+    private val postingTargets = mutableSetOf<Pair<String, Int?>>()
     private val replyJobs = mutableMapOf<String, Job>()
     private var cooldownJob: Job? = null
     private var cooldownUntilMs: Long = 0L
@@ -325,10 +325,7 @@ class ReaderTsukkomiController(
         val contextChanged = chapterChanged || _row.value != row || _quote.value != quote
         val gen = ++openGeneration
         activeChapterRemoteId = remoteId
-        commentSubmitGeneration++
-        _postingComment.value = false
-        _postingReplyIds.value = emptySet()
-        _likingCommentIds.value = emptySet()
+        _postingComment.value = remoteId != null && (remoteId to row) in postingTargets
         _quote.value = quote
         _row.value = row
         _sort.value = sort
@@ -338,6 +335,7 @@ class ReaderTsukkomiController(
         _error.value = null
         clearInteractionMessages()
         if (contextChanged) {
+            _commentDraft.value = ""
             clearAiSuggestions()
         }
         syncCooldownFromGuard()
@@ -377,14 +375,13 @@ class ReaderTsukkomiController(
         if (chapter == null) return
         val remoteId = sfTsukkomiChapterId(chapter.id, chapter.remoteId) ?: return
         val gen = openGeneration
-        val before = _comments.value
         val nextPage = commentsPage + 1
         commentsJob = scope.launch {
             _loadingMore.value = true
             try {
                 val page = fetchComments(remoteId, _sort.value, _row.value, nextPage)
                 if (gen != openGeneration) return@launch
-                _comments.value = (before + page).distinctBy { it.id }
+                _comments.update { current -> (current + page).distinctBy { it.id } }
                 commentsPage = nextPage
             } catch (e: CancellationException) {
                 throw e
@@ -473,16 +470,17 @@ class ReaderTsukkomiController(
         val targetRow = _row.value
         val expectedGen = openGeneration
         val expectedChapterRemoteId = remoteId
-        val submitGen = ++commentSubmitGeneration
+        val target = remoteId to targetRow
+        if (!postingTargets.add(target)) return
         _postingComment.value = true
         clearInteractionMessages()
         scope.launch {
             try {
                 val created = postComment(remoteId, trimmed, targetRow)
                 startCooldown(maxOf(writeCooldownMillis, writeCooldownRemainingMillis()))
-                val sameOpenContext = expectedGen == openGeneration && activeChapterRemoteId == expectedChapterRemoteId
+                val sameOpenContext = _open.value && activeChapterRemoteId == remoteId && _row.value == targetRow
                 if (!sameOpenContext) return@launch
-                _commentDraft.value = ""
+                if (_commentDraft.value.trim() == trimmed) _commentDraft.value = ""
                 _comments.update { current ->
                     listOf(created) + current.filterNot { it.id == created.id }
                 }
@@ -500,7 +498,8 @@ class ReaderTsukkomiController(
                     handleWriteFailure(e, "发表间贴失败")
                 }
             } finally {
-                if (submitGen == commentSubmitGeneration) {
+                postingTargets.remove(target)
+                if (activeChapterRemoteId == remoteId && _row.value == targetRow) {
                     _postingComment.value = false
                 }
             }
@@ -531,8 +530,8 @@ class ReaderTsukkomiController(
             try {
                 val created = replyComment(commentId, trimmed)
                 startCooldown(maxOf(writeCooldownMillis, writeCooldownRemainingMillis()))
-                if (expectedGen != openGeneration || activeChapterRemoteId != expectedChapterRemoteId) return@launch
                 _replyDrafts.update { it - commentId }
+                if (expectedGen != openGeneration || activeChapterRemoteId != expectedChapterRemoteId) return@launch
                 _expandedReplies.update { it + commentId }
                 _replyThreads.update { map ->
                     val existing = map[commentId] ?: ReplyThread(loaded = true)
@@ -556,9 +555,7 @@ class ReaderTsukkomiController(
                     handleWriteFailure(e, "发送回复失败")
                 }
             } finally {
-                if (expectedGen == openGeneration && activeChapterRemoteId == expectedChapterRemoteId) {
-                    _postingReplyIds.update { it - commentId }
-                }
+                _postingReplyIds.update { it - commentId }
             }
         }
     }
@@ -605,9 +602,7 @@ class ReaderTsukkomiController(
                     handleWriteFailure(e, "点赞间贴失败")
                 }
             } finally {
-                if (expectedGen == openGeneration && activeChapterRemoteId == expectedChapterRemoteId) {
-                    _likingCommentIds.update { it - commentId }
-                }
+                _likingCommentIds.update { it - commentId }
             }
         }
     }
@@ -774,15 +769,13 @@ class ReaderTsukkomiController(
     fun close() {
         openGeneration++
         activeChapterRemoteId = null
-        commentSubmitGeneration++
         commentsJob?.cancel()
         cooldownJob?.cancel()
         _open.value = false
         _loading.value = false
         _loadingMore.value = false
         _postingComment.value = false
-        _postingReplyIds.value = emptySet()
-        _likingCommentIds.value = emptySet()
+        _commentDraft.value = ""
         commentsPage = 0
         _row.value = null
         _expandedReplies.value = emptySet()

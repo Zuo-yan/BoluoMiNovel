@@ -1,9 +1,12 @@
 package com.novelai.assistant.data.sf
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -27,15 +30,38 @@ class SfRequestGuard(
     initial: SfSafetyState = SfSafetyState(),
     private val persist: (SfSafetyState) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
-    private val wait: suspend (Long) -> Unit = { delay(it) }
+    private val wait: suspend (Long) -> Unit = { delay(it) },
+    private val applicationScope: CoroutineScope? = null
 ) {
     private val lock = Mutex()
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val mutable = MutableStateFlow(initial)
+    private var expiryJob: Job? = null
     val state = mutable.asStateFlow()
+    init { scheduleExpiry(initial.until) }
     fun invalidatePending() { epoch.incrementAndGet() }
     fun writeCooldownRemainingMillis(): Long = mutable.value.writeCooldownRemaining(now())
-    private fun save(value: SfSafetyState) { persist(value); mutable.value = value }
+    private fun save(value: SfSafetyState) {
+        val previousExpiry = mutable.value.until
+        persist(value)
+        mutable.value = value
+        if (previousExpiry != value.until) scheduleExpiry(value.until)
+    }
+
+    private fun scheduleExpiry(until: Long) {
+        expiryJob?.cancel()
+        if (until <= 0) return
+        expiryJob = applicationScope?.launch {
+            delay((until - now()).coerceAtLeast(0L))
+            lock.withLock {
+                val current = mutable.value
+                if (current.until == until && now() >= until) {
+                    expiryJob = null
+                    save(current.copy(kind = null, message = "", until = 0L))
+                }
+            }
+        }
+    }
 
     suspend fun acknowledgeCooldown() = lock.withLock {
         save(SfSafetyState())
@@ -95,6 +121,7 @@ class SfRequestGuard(
 
     private fun recordFailureIfBlocking(e: SfException, isWrite: Boolean) {
         val errNow = now()
+        val current = mutable.value
         when (e.kind) {
             SfFailureKind.RISK -> {
                 save(
@@ -103,19 +130,23 @@ class SfRequestGuard(
                         message = e.message.orEmpty().ifBlank {
                             if (isWrite) "平台要求安全验证，已熔断写操作" else "平台要求安全验证，已停止请求"
                         },
-                        until = errNow + RISK_COOLING
+                        until = maxOf(current.until, errNow + RISK_COOLING)
                     )
                 )
             }
             SfFailureKind.RATE_LIMIT -> {
                 val cool = (e.retryAfterMillis ?: RATE_LIMIT_COOLING).coerceAtLeast(RATE_LIMIT_MIN_COOLING)
+                if (current.kind == SfFailureKind.RISK && current.until > errNow) {
+                    save(current.copy(until = maxOf(current.until, errNow + cool)))
+                    return
+                }
                 save(
                     mutable.value.copy(
                         kind = SfFailureKind.RATE_LIMIT,
                         message = e.message.orEmpty().ifBlank {
                             if (isWrite) "请求被限流（429），已暂停后续写操作" else "请求被限流（429），已暂停请求"
                         },
-                        until = errNow + cool
+                        until = maxOf(current.until, errNow + cool)
                     )
                 )
             }
@@ -131,6 +162,7 @@ class SfRequestGuard(
     suspend fun <T> requestWrite(
         path: String,
         cooldownMs: Long = WRITE_GAP,
+        waitForCooldown: Boolean = false,
         block: suspend () -> T
     ): T {
         val requestedEpoch = epoch.get()
@@ -156,7 +188,7 @@ class SfRequestGuard(
 
             val effectiveCooldown = cooldownMs.coerceAtLeast(WRITE_GAP)
             val remainingWrite = s.nextWriteAt - currentNow
-            if (remainingWrite > 0L) {
+            if (remainingWrite > 0L && !waitForCooldown) {
                 val seconds = ((remainingWrite + 999L) / 1000L).coerceAtLeast(1L)
                 throw SfException(
                     SfFailureKind.COOLDOWN,
@@ -165,9 +197,9 @@ class SfRequestGuard(
                 )
             }
 
-            val due = s.nextRequestAt
+            val due = if (waitForCooldown) maxOf(s.nextRequestAt, s.nextWriteAt) else s.nextRequestAt
             if (due > currentNow) {
-                wait((due - currentNow).coerceAtMost(3_000L))
+                wait(due - currentNow)
             }
             if (requestedEpoch != epoch.get()) throw CancellationException("Session changed")
 

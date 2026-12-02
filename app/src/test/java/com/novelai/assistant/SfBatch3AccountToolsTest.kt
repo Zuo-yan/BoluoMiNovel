@@ -109,11 +109,34 @@ class SfBatch3AccountToolsTest {
         // 写冷却期内只读请求仍保持 300ms REQUEST_GAP，不被 2500ms 写冷却阻塞
         guard.request("novels/155640") { readCount++ }
         assertEquals(1, readCount)
+        guard.request("novels/155640") { readCount++ }
+        assertEquals(2, readCount)
+        assertEquals(listOf(SfRequestGuard.REQUEST_GAP), waited)
 
         // 超过 2500ms 冷却后写请求恢复
         clock += 1_600L
         guard.requestWrite("user/tasks/2", cooldownMs = 2_500L) { writeCount++ }
         assertEquals(2, writeCount)
+    }
+
+    @Test
+    fun rateLimitDuringRecoveryCannotShortenActiveRiskProtection() = runBlocking {
+        val now = 10_000L
+        val riskExpiry = now + SfRequestGuard.RISK_COOLING
+        val guard = SfRequestGuard(
+            initial = SfSafetyState(SfFailureKind.RISK, "安全验证", riskExpiry),
+            now = { now },
+            wait = {}
+        )
+        try {
+            guard.request("user/info", recovery = true) {
+                throw SfException(SfFailureKind.RATE_LIMIT, "请求过多", retryAfterMillis = 30_000L)
+            }
+        } catch (e: SfException) {
+            assertEquals(SfFailureKind.RATE_LIMIT, e.kind)
+        }
+        assertEquals(SfFailureKind.RISK, guard.state.value.kind)
+        assertEquals(riskExpiry, guard.state.value.until)
     }
 
     @Test
@@ -275,7 +298,7 @@ class SfBatch3AccountToolsTest {
                 ): SfResponse {
                     calls += method to path
                     return when {
-                        method == "GET" && path == "user/newSign" -> SfResponse(404, "not found")
+                        method == "GET" && path == "user/newSign" -> ok("{}")
                         method == "GET" && path == "user/signInfo" ->
                             ok("""{"signedToday":true,"continueDays":7,"signedDays":[1,2,{"day":5,"signed":true},"2026-12-06"]}""")
                         method == "GET" && path == "user/tasks" ->
@@ -318,7 +341,8 @@ class SfBatch3AccountToolsTest {
     @Test
     fun cloudShelfGroupCreateRenameMoveAndReadingHistoryWorkAsExpected() = runBlocking {
         var clock = 10_000L
-        val guard = SfRequestGuard(now = { clock }, wait = {})
+        val guard = SfRequestGuard(now = { clock }, wait = { clock += it })
+        var targetAddAt = 0L
         val calls = mutableListOf<Triple<String, String, String?>>()
         val api = SfApi(
             transport = object : SfTransport {
@@ -335,14 +359,18 @@ class SfBatch3AccountToolsTest {
                     return when {
                         method == "POST" && path == "user/Pockets" -> ok("""{"pocketId":88,"name":"异世界"}""")
                         method == "PUT" && path == "pockets/88" -> ok("""{"name":"轻小说收藏"}""")
-                        method == "POST" && path == "pockets/88/novels" ->
+                        method == "POST" && path == "pockets/88/novels" -> {
+                            targetAddAt = clock
                             SfResponse(422, """{"status":{"httpCode":422,"msg":"当前火袋(分类)已经有该作品,不能添加"}}""")
-                        method == "DELETE" && path == "pockets/45/novels/155640" ->
+                        }
+                        method == "DELETE" && path == "pockets/45/novels/155640" -> {
+                            assertTrue(clock - targetAddAt >= SfRequestGuard.WRITE_GAP)
                             SfResponse(204, "")
+                        }
                         method == "GET" && path.startsWith("user/readingHistory") ->
                             SfResponse(404, "not found")
                         method == "GET" && path.startsWith("user/readHistory") ->
-                            ok("""[{"novel":{"novelId":155640,"novelName":"血姬与骑士","authorName":"漢唐歸來"},"lastReadChapter":{"chapId":999,"chapName":"第十二章"},"readDate":"2026-12-02T11:30:00"}]""")
+                            ok("""[{"novel":{"novelId":155640,"novelName":"血姬与骑士","authorName":"漢唐歸來"},"chapId":999,"chapName":"第十二章","readDate":"2026-12-02T11:30:00"}]""")
                         else -> error("Unexpected: $method $path")
                     }
                 }
