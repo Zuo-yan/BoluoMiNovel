@@ -40,7 +40,7 @@ class SfApi(
         // not proof of account risk. Re-sign and retry, still using the shared queue.
         val anonymousRead = cookie.isBlank() && body == null && method == "GET" &&
             (path == "noveltypes" || path == "comictypes" ||
-                listOf("novels/", "novel/", "comics", "ranks/", "search/", "Chaps/").any { path.startsWith(it) })
+                listOf("novels/", "novel/", "bookList/", "comics", "ranks/", "search/", "Chaps/").any { path.startsWith(it) })
         val comicChapters = path.startsWith("comics/") && path.endsWith("/chaps")
         val attempts = when {
             comicChapters -> 7
@@ -198,14 +198,48 @@ class SfApi(
         return if (paid) cookie else ""
     }
 
-    private companion object {
-        const val SIGNATURE_MESSAGE = "菠萝包暂未接受请求签名，请稍后重新加载（417）"
-        val subscriptionRequired = Regex("未购|未订阅|需要(?:先)?(?:购买|订阅)|请(?:先)?(?:购买|订阅)|(?:购买|订阅)后|无权阅读")
-        val duplicateShelfBook = Regex(
+    companion object {
+        private const val SIGNATURE_MESSAGE = "菠萝包暂未接受请求签名，请稍后重新加载（417）"
+        private val subscriptionRequired = Regex("未购|未订阅|需要(?:先)?(?:购买|订阅)|请(?:先)?(?:购买|订阅)|(?:购买|订阅)后|无权阅读")
+        private val duplicateShelfBook = Regex(
             "已(?:经)?在.{0,10}书架|已(?:经)?(?:加入|添加|有(?:该|此)(?:作品|书籍|小说))|已存在|重复添加"
         )
-        val routeId = Regex("(?<=/)-?\\d+(?=/|$)")
-        val credentialText = Regex("""\b(?:cookie|authorization|bearer|sfsecurity|token|password|session[_-]?(?:app|pc))\b|\.SFCommunity|https?://|[\p{Cc}<>]""", RegexOption.IGNORE_CASE)
+        private val routeId = Regex("(?<=/)-?\\d+(?=/|$)")
+        private val credentialText = Regex("""\b(?:cookie|authorization|bearer|sfsecurity|token|password|session[_-]?(?:app|pc))\b|\.SFCommunity|https?://|[\p{Cc}<>]""", RegexOption.IGNORE_CASE)
+
+        fun buildRankRoute(sort: String = "all", page: Int = 1, size: Int = 20): String {
+            val p0 = (page - 1).coerceAtLeast(0)
+            return when (sort.lowercase()) {
+                "newhit", "new" -> "ranks/all/novels?page=$p0&size=$size&rtype=newhit&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+                "ticket" -> "ranks/month/novels?page=$p0&size=$size&rtype=ticket&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+                "mark" -> "ranks/all/novels?page=$p0&size=$size&rtype=mark&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+                "month", "view" -> "ranks/month/novels?page=$p0&size=$size&rtype=view&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+                "week" -> "ranks/week/novels?page=$p0&size=$size&rtype=mark&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+                "finish" -> "novels/0/sysTags/novels?page=$p0&size=$size&sort=viewtimes&isfinish=is&expand=bigNovelCover,sysTags,tags,intro"
+                "date", "latest" -> "novels/0/sysTags/novels?page=$p0&size=$size&sort=updatetime&expand=bigNovelCover,sysTags,tags,intro"
+                else -> "ranks/all/novels?page=$p0&size=$size&rtype=sale&ntype=origin&expand=bigNovelCover,sysTags,tags,intro"
+            }
+        }
+
+        fun buildBrowseFilterRoute(
+            filter: SfBrowseFilter,
+            page: Int = 1,
+            size: Int = 20,
+            sort: String = "viewtimes"
+        ): String {
+            require(filter.categoryId >= 0 && filter.tagIds.all { it > 0 } && page > 0 && size in 1..50)
+            require(sort in listOf("viewtimes", "updatetime"))
+            val p0 = (page - 1).coerceAtLeast(0)
+            val ids = filter.tagIds.sorted().joinToString(",")
+            val tags = if (ids.isEmpty()) "" else "&systagids=$ids"
+            val finish = filter.finishFilter.queryValue?.let { "&isfinish=$it" }.orEmpty()
+            val words = if (filter.wordCountFilter.begin != null && filter.wordCountFilter.end != null) {
+                "&charcountbegin=${filter.wordCountFilter.begin}&charcountend=${filter.wordCountFilter.end}"
+            } else {
+                ""
+            }
+            return "novels/${filter.categoryId}/sysTags/novels?page=$p0&size=$size&sort=$sort$tags$finish$words&expand=bigNovelCover,sysTags,tags,intro"
+        }
     }
 
     suspend fun login(username: String, password: String): Pair<SfAccount, String> {
@@ -311,7 +345,7 @@ class SfApi(
 
     suspend fun chapter(id: String, cookie: String, paid: Boolean, decode: (String) -> String): String {
         val requestCookie = validateChapterRequest(id, cookie, paid)
-        val data = request("Chaps/$id?expand=content%2Cexpand.content", requestCookie).first.jsonObject
+        val data = request("Chaps/$id?expand=content%2Cexpand.content%2CauthorTalk", requestCookie).first.jsonObject
         return SfProtocol.content(data, paid, decode)
     }
 
@@ -323,7 +357,7 @@ class SfApi(
     ): Pair<String, List<SfParagraphCommentSummary>> {
         val requestCookie = validateChapterRequest(id, cookie, paid)
         val data = request(
-            "Chaps/$id?expand=content%2Cexpand.content%2Ctsukkomi%2Cchatlines&autoOrder=false",
+            "Chaps/$id?expand=content%2Cexpand.content%2CauthorTalk%2Ctsukkomi%2Cchatlines&autoOrder=false",
             requestCookie
         ).first.jsonObject
         return SfProtocol.chapterContentAndCommentSummaries(data, paid, decode)
@@ -335,14 +369,11 @@ class SfApi(
         return SfProtocol.parseSearchResults(data)
     }
 
+    suspend fun hotSearchWords(): List<String> =
+        SfDiscoveryParser.hotSearchWords(request("search/hotwords").first)
+
     suspend fun browseRank(sort: String = "hot", page: Int = 1, size: Int = 20): List<SfSearchResult> {
-        val p0 = (page - 1).coerceAtLeast(0)
-        val route = when (sort.lowercase()) {
-            "month", "view" -> "ranks/month/novels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro"
-            "week", "mark" -> "ranks/week/novels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro"
-            "date", "latest" -> "novels/0/sysTags/novels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro"
-            else -> "ranks/all/novels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro"
-        }
+        val route = buildRankRoute(sort, page, size)
         val data = request(route).first
         return SfProtocol.parseSearchResults(data)
     }
@@ -400,12 +431,7 @@ class SfApi(
         size: Int = 20,
         sort: String = "viewtimes"
     ): List<SfSearchResult> {
-        require(filter.categoryId >= 0 && filter.tagIds.all { it > 0 } && page > 0 && size in 1..50)
-        require(sort in listOf("viewtimes", "updatetime"))
-        val p0 = (page - 1).coerceAtLeast(0)
-        val ids = filter.tagIds.sorted().joinToString(",")
-        val tags = if (ids.isEmpty()) "" else "&systagids=$ids"
-        val route = "novels/${filter.categoryId}/sysTags/novels?page=$p0&size=$size&sort=$sort$tags&expand=bigNovelCover,sysTags,tags,intro"
+        val route = buildBrowseFilterRoute(filter, page, size, sort)
         val data = request(route).first
         return SfProtocol.parseSearchResults(data)
     }
@@ -447,6 +473,21 @@ class SfApi(
         require(id.matches(Regex("\\d+")) && page > 0 && size in 1..50)
         return SfDiscoveryParser.bookLists(request("novel/$id/bookList?page=${page - 1}&size=$size").first)
     }
+
+    suspend fun bookListDetail(listId: String): SfBookListDetail {
+        require(listId.matches(Regex("\\d+"))) { "无效书单编号" }
+        return SfDiscoveryParser.bookListDetail(listId, request("bookList/$listId?expand=user").first)
+    }
+
+    suspend fun bookListNovelsPage(listId: String, page: Int = 1, size: Int = 20): SfBookListPage {
+        require(listId.matches(Regex("\\d+")) && page > 0 && size in 1..50)
+        return SfDiscoveryParser.bookListPage(
+            request("bookList/$listId/novel?page=${page - 1}&size=$size").first
+        )
+    }
+
+    suspend fun bookListNovels(listId: String, page: Int = 1, size: Int = 20): List<SfBookListEntry> =
+        bookListNovelsPage(listId, page, size).entries
 
     suspend fun sign(cookie: String): SfSignResult {
         if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")

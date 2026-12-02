@@ -386,8 +386,4 @@ class SettingsViewModel @Inject constructor(
             _feedbackState.value = current.copy(errorMessage = null)
         }
     }
-
-    fun resetFeedbackAfterSuccess() {
-        _feedbackState.value = FeedbackUiState(includeDeviceInfo = _feedbackState.value.includeDeviceInfo)
-    }
 }

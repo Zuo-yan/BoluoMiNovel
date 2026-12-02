@@ -115,7 +115,53 @@ object SfProtocol {
         if (text.isBlank() || Regex("^(请先登录|登录后阅读|购买本章|订阅本章)").containsMatchIn(text)) {
             throw SfException(SfFailureKind.UNPURCHASED, "本章没有可阅读正文，请确认订阅权限")
         }
-        return text
+        val authorNote = extractAuthorNote(data)
+        if (authorNote.isBlank() || text.contains("$AUTHOR_NOTE_HEADER\n$authorNote")) {
+            return text
+        }
+        return "$text\n\n$AUTHOR_NOTE_HEADER\n$authorNote"
+    }
+
+    const val AUTHOR_NOTE_HEADER = "【作者的话】"
+
+    /**
+     * Extracts optional end-of-chapter author commentary (`expand.authorTalk` / `authorSay` / `notes`).
+     * Cleans each candidate as plain text (stripping external `<img>` tags so untrusted author notes
+     * cannot inject reader illustration markers) and returns the first non-blank result.
+     * Appended after the chapter body so 0-based `tsukkomi.row` paragraph indices stay intact.
+     */
+    fun extractAuthorNote(data: JsonObject): String {
+        val expand = data.obj("expand")
+        return sequenceOf(
+            expand.text("authorTalk"),
+            data.text("authorTalk"),
+            expand.text("authorSay"),
+            data.text("authorSay"),
+            expand.text("notes"),
+            data.text("notes")
+        ).map(::cleanPlainAuthorNote)
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+    }
+
+    private val bbcodeImageRegex = Regex(
+        """\[img(?:=[^\]]*)?][\s\S]*?\[/img]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun cleanPlainAuthorNote(raw: String): String {
+        if (raw.isBlank()) return ""
+        val withoutBbImg = bbcodeImageRegex.replace(raw, "")
+        val document = Jsoup.parse(
+            withoutBbImg.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
+                .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n")
+        )
+        document.select("img").remove()
+        return document.wholeText()
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 
     /**
@@ -188,7 +234,14 @@ object SfProtocol {
     fun parseSearchResult(obj: JsonObject): SfSearchResult? {
         val id = obj.text("novelId").ifBlank { obj.text("id") }
         if (!id.matches(Regex("\\d+"))) return null
-        val core = extractBookCore(obj)
+        val exp = obj.obj("expand")
+        val core = extractBookCore(obj, exp)
+        val charCount = obj.text("charCount").toLongOrNull() ?: exp.text("charCount").toLongOrNull() ?: 0L
+        val isFinish = when {
+            obj.text("isFinish").isNotBlank() -> obj.flag("isFinish")
+            exp.text("isFinish").isNotBlank() -> exp.flag("isFinish")
+            else -> null
+        }
         return SfSearchResult(
             id = id,
             title = core.title,
@@ -198,7 +251,9 @@ object SfProtocol {
             tags = core.tags,
             point = core.point,
             markCount = core.markCount,
-            viewTimes = core.viewTimes
+            viewTimes = core.viewTimes,
+            charCount = charCount,
+            isFinish = isFinish
         )
     }
 

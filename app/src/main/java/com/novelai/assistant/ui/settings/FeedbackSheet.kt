@@ -59,7 +59,6 @@ fun FeedbackSheet(
     onContactChange: (String) -> Unit,
     onIncludeDeviceInfoChange: (Boolean) -> Unit,
     onSubmit: () -> Unit,
-    onWriteAnother: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val adaptive = LocalAdaptiveMetrics.current
@@ -170,23 +169,12 @@ fun FeedbackSheet(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    GlassCapsuleButton(
-                        text = "再写一条",
-                        onClick = onWriteAnother,
-                        filled = false,
-                        modifier = Modifier.weight(1f)
-                    )
-                    GlassCapsuleButton(
-                        text = "完成",
-                        onClick = onDismiss,
-                        filled = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                GlassCapsuleButton(
+                    text = "完成",
+                    onClick = onDismiss,
+                    filled = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

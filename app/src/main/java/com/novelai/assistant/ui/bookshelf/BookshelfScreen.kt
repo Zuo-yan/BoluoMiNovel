@@ -13,7 +13,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,13 +39,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewList
@@ -53,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -74,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookEntity
+import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.importer.BookImportManager
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.BookshelfSortButton
@@ -111,10 +123,17 @@ fun BookshelfScreen(
     val sortState by viewModel.sortState.collectAsStateWithLifecycle()
     val importing by viewModel.importing.collectAsStateWithLifecycle()
     val message by viewModel.importMessage.collectAsStateWithLifecycle()
+    val sfUpdates by viewModel.sfUpdates.collectAsStateWithLifecycle()
+    val checkingUpdates by viewModel.checkingUpdates.collectAsStateWithLifecycle()
+    val downloadQueue by viewModel.downloadQueue.collectAsStateWithLifecycle()
+    val safetyState by viewModel.safetyState.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
 
     val adaptive = LocalAdaptiveMetrics.current
     val snackbarHostState = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
 
     var searchVisible by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -122,9 +141,14 @@ fun BookshelfScreen(
     var categoryToDelete by remember { mutableStateOf<String?>(null) }
     var newCategoryName by remember { mutableStateOf("") }
     var actionBook by remember { mutableStateOf<BookEntity?>(null) }
+    var exportBook by remember { mutableStateOf<BookEntity?>(null) }
     var moveBook by remember { mutableStateOf<BookEntity?>(null) }
     var confirmDelete by remember { mutableStateOf<BookEntity?>(null) }
     var pendingCoverBookId by remember { mutableStateOf<String?>(null) }
+    var showUpdatesSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val displayedBooks = remember(books, searchQuery) {
         val q = searchQuery.trim()
@@ -134,6 +158,16 @@ fun BookshelfScreen(
                 it.author.contains(q, ignoreCase = true) ||
                 it.category.contains(q, ignoreCase = true)
         }
+    }
+
+    val sfBooks = remember(books) {
+        books.filter { it.sourceType == BookSourceType.BOLUOBAO && it.id.startsWith("sf:") }
+    }
+    val updatedSfBooksCount = remember(sfBooks, sfUpdates) {
+        sfBooks.count { sfUpdates[it.id]?.hasAnyUpdates == true }
+    }
+    val totalFreeUpdateChapters = remember(sfBooks, sfUpdates) {
+        sfBooks.sumOf { sfUpdates[it.id]?.newFreeCount ?: 0 }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -177,6 +211,7 @@ fun BookshelfScreen(
                 LargeTitleHeader(
                     title = "书架",
                     subtitle = when {
+                        multiSelectMode -> "已选 ${selectedBookIds.size} 本菠萝包书籍"
                         searchQuery.isNotBlank() -> "找到 ${displayedBooks.size} 本"
                         books.isEmpty() -> null
                         else -> "共 ${books.size} 本"
@@ -295,6 +330,104 @@ fun BookshelfScreen(
                     }
                 }
 
+                if (sfBooks.isNotEmpty() || downloadQueue.hasAnyItems) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = adaptive.horizontalPadding, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (sfBooks.isNotEmpty()) {
+                            GlassFilterPill(
+                                label = when {
+                                    checkingUpdates -> "追更检查中..."
+                                    totalFreeUpdateChapters > 0 -> "追更（$updatedSfBooksCount 本 / +$totalFreeUpdateChapters 章）"
+                                    updatedSfBooksCount > 0 -> "追更（$updatedSfBooksCount 本更新）"
+                                    else -> "追更检查"
+                                },
+                                selected = updatedSfBooksCount > 0 || checkingUpdates,
+                                leadingIcon = Icons.Rounded.Refresh,
+                                onClick = { showUpdatesSheet = true }
+                            )
+                            GlassFilterPill(
+                                label = if (multiSelectMode) "退出多选" else "批量下载多选",
+                                selected = multiSelectMode,
+                                leadingIcon = Icons.Rounded.Checklist,
+                                onClick = {
+                                    multiSelectMode = !multiSelectMode
+                                    if (!multiSelectMode) selectedBookIds = emptySet()
+                                }
+                            )
+                        }
+                        if (downloadQueue.hasAnyItems || sfBooks.isNotEmpty()) {
+                            GlassFilterPill(
+                                label = when {
+                                    downloadQueue.circuitBroken -> "下载队列（已熔断）"
+                                    downloadQueue.running -> "下载中（${downloadQueue.pendingCount}）"
+                                    downloadQueue.hasAnyItems -> "下载队列（${downloadQueue.items.size}）"
+                                    else -> "下载队列"
+                                },
+                                selected = downloadQueue.running || downloadQueue.circuitBroken,
+                                leadingIcon = Icons.Rounded.Queue,
+                                onClick = { showQueueSheet = true }
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = multiSelectMode,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Surface(
+                        color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = adaptive.horizontalPadding, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "已选 ${selectedBookIds.size}/${sfBooks.size} 本",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = primaryText,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    val allSfIds = sfBooks.map { it.id }.toSet()
+                                    selectedBookIds = if (selectedBookIds.size == allSfIds.size) emptySet() else allSfIds
+                                }
+                            ) {
+                                Text(if (selectedBookIds.size == sfBooks.size && sfBooks.isNotEmpty()) "全不选" else "全选")
+                            }
+                            GlassCapsuleButton(
+                                text = "加入队列",
+                                icon = Icons.Rounded.Download,
+                                filled = true,
+                                enabled = selectedBookIds.isNotEmpty(),
+                                onClick = {
+                                    val targets = selectedBookIds
+                                    multiSelectMode = false
+                                    selectedBookIds = emptySet()
+                                    viewModel.enqueueSelectedBooksForDownload(targets)
+                                    showQueueSheet = true
+                                }
+                            )
+                        }
+                    }
+                }
+
                 Spacer(Modifier.height(4.dp))
 
                 val shelfContentState = when {
@@ -381,10 +514,25 @@ fun BookshelfScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 gridItems(displayedBooks, key = { it.id }) { book ->
+                                    val isSfSelectable = book.sourceType == BookSourceType.BOLUOBAO && book.id.startsWith("sf:")
+                                    val isSelected = book.id in selectedBookIds
+                                    val updateBadgeCount = sfUpdates[book.id]?.newFreeCount ?: 0
                                     ShelfCard(
                                         book = book,
+                                        multiSelectMode = multiSelectMode,
+                                        selectable = isSfSelectable,
+                                        selected = isSelected,
+                                        updateBadgeCount = updateBadgeCount,
                                         modifier = Modifier.animateItem(placementSpec = NovelMotion.itemPlacementSpec),
-                                        onClick = { onOpenBook(book.id) },
+                                        onClick = {
+                                            if (multiSelectMode) {
+                                                if (isSfSelectable) {
+                                                    selectedBookIds = if (isSelected) selectedBookIds - book.id else selectedBookIds + book.id
+                                                }
+                                            } else {
+                                                onOpenBook(book.id)
+                                            }
+                                        },
                                         onLongPress = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             actionBook = book
@@ -402,10 +550,25 @@ fun BookshelfScreen(
                                 modifier = Modifier.fillMaxSize()
                             ) {
                                 gridItems(displayedBooks, key = { it.id }) { book ->
+                                    val isSfSelectable = book.sourceType == BookSourceType.BOLUOBAO && book.id.startsWith("sf:")
+                                    val isSelected = book.id in selectedBookIds
+                                    val updateBadgeCount = sfUpdates[book.id]?.newFreeCount ?: 0
                                     ShelfRow(
                                         book = book,
+                                        multiSelectMode = multiSelectMode,
+                                        selectable = isSfSelectable,
+                                        selected = isSelected,
+                                        updateBadgeCount = updateBadgeCount,
                                         modifier = Modifier.animateItem(placementSpec = NovelMotion.itemPlacementSpec),
-                                        onClick = { onOpenBook(book.id) },
+                                        onClick = {
+                                            if (multiSelectMode) {
+                                                if (isSfSelectable) {
+                                                    selectedBookIds = if (isSelected) selectedBookIds - book.id else selectedBookIds + book.id
+                                                }
+                                            } else {
+                                                onOpenBook(book.id)
+                                            }
+                                        },
                                         onLongPress = {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             actionBook = book
@@ -437,6 +600,19 @@ fun BookshelfScreen(
                 moveBook = book
                 actionBook = null
             },
+            onExport = {
+                actionBook = null
+                exportBook = book
+            },
+            onEnqueueDownload = if (book.sourceType == BookSourceType.BOLUOBAO && book.id.startsWith("sf:")) {
+                {
+                    actionBook = null
+                    viewModel.enqueueSelectedBooksForDownload(setOf(book.id))
+                    showQueueSheet = true
+                }
+            } else {
+                null
+            },
             onPickCover = {
                 val bid = book.id
                 actionBook = null
@@ -453,6 +629,66 @@ fun BookshelfScreen(
                 actionBook = null
                 confirmDelete = book
             }
+        )
+    }
+
+    // 导出电子书弹窗（支持 EPUB 离线插图打包开关与进度统计）
+    exportBook?.let { book ->
+        BookExportDialog(
+            book = book,
+            exportState = exportState,
+            onPrepare = { viewModel.prepareExportBook(book.id) },
+            onExport = { uri, format, includeIllustrations, allowPartial ->
+                viewModel.exportBook(book, uri, format, includeIllustrations, allowPartial)
+            },
+            onDismiss = {
+                exportBook = null
+                viewModel.clearExportState()
+            }
+        )
+    }
+
+    // 菠萝包追更中心与一键增量补下载
+    if (showUpdatesSheet) {
+        val visibleSfIds = remember(sfBooks) { sfBooks.map { it.id }.toSet() }
+        SfUpdatesCenterSheet(
+            sfBooks = sfBooks,
+            updates = sfUpdates,
+            checking = checkingUpdates,
+            onCheckUpdates = { viewModel.checkSfUpdates(visibleSfIds) },
+            onCancelCheck = { viewModel.cancelSfUpdateCheck() },
+            onDownloadAll = {
+                viewModel.downloadAllIncrementalUpdates(visibleSfIds)
+                showUpdatesSheet = false
+                showQueueSheet = true
+            },
+            onDownloadBook = { bookId ->
+                viewModel.downloadBookIncrementalUpdate(bookId)
+            },
+            onDismiss = { showUpdatesSheet = false }
+        )
+    }
+
+    // 多书批量下载队列弹窗
+    if (showQueueSheet) {
+        SfBatchDownloadQueueSheet(
+            queue = downloadQueue,
+            safety = safetyState,
+            onPause = { viewModel.pauseDownloadQueue() },
+            onResume = { viewModel.resumeDownloadQueue() },
+            onRemoveBook = { viewModel.removeQueuedBook(it) },
+            onClearCompleted = { viewModel.clearCompletedQueue() },
+            onClearAll = { viewModel.clearDownloadQueue() },
+            onQuickExport = { targetBookId ->
+                val target = books.firstOrNull { it.id == targetBookId }
+                if (target != null) {
+                    showQueueSheet = false
+                    exportBook = target
+                }
+            },
+            onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
+            onForceBypassSafety = { viewModel.forceBypassSafety() },
+            onDismiss = { showQueueSheet = false }
         )
     }
 
@@ -513,6 +749,10 @@ fun BookshelfScreen(
 @Composable
 private fun ShelfCard(
     book: BookEntity,
+    multiSelectMode: Boolean = false,
+    selectable: Boolean = false,
+    selected: Boolean = false,
+    updateBadgeCount: Int = 0,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier
@@ -524,11 +764,13 @@ private fun ShelfCard(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val accent = MaterialTheme.colorScheme.primary
     val interactionSource = remember { MutableInteractionSource() }
 
     Column(
         modifier
             .fillMaxWidth()
+            .alpha(if (multiSelectMode && !selectable) 0.45f else 1f)
             .tactileScale(interactionSource, pressedScale = 0.95f)
             .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
@@ -539,15 +781,54 @@ private fun ShelfCard(
             )
             .padding(bottom = 4.dp)
     ) {
-        BookCover(
-            book = book,
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.72f),
-            corner = RoundedCornerShape(18.dp),
-            elevation = 10.dp,
-            showBadges = true
-        )
+        Box(Modifier.fillMaxWidth()) {
+            BookCover(
+                book = book,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.72f),
+                corner = RoundedCornerShape(18.dp),
+                elevation = 10.dp,
+                showBadges = true
+            )
+            if (multiSelectMode && selectable) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) accent else Color.Black.copy(alpha = 0.45f))
+                        .border(1.5.dp, Color.White, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            } else if (updateBadgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "+$updateBadgeCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Text(
             text = book.title,
@@ -573,6 +854,10 @@ private fun ShelfCard(
 @Composable
 private fun ShelfRow(
     book: BookEntity,
+    multiSelectMode: Boolean = false,
+    selectable: Boolean = false,
+    selected: Boolean = false,
+    updateBadgeCount: Int = 0,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     modifier: Modifier = Modifier
@@ -590,6 +875,7 @@ private fun ShelfRow(
     GlassSectionCard(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (multiSelectMode && !selectable) 0.45f else 1f)
             .tactileScale(interactionSource, pressedScale = 0.97f)
             .clip(RoundedCornerShape(20.dp))
             .combinedClickable(
@@ -606,6 +892,26 @@ private fun ShelfRow(
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (multiSelectMode && selectable) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) accentColor else Color.Transparent)
+                        .border(1.5.dp, if (selected) accentColor else secondaryTextColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+            }
             BookCover(
                 book = book,
                 modifier = Modifier
@@ -617,13 +923,34 @@ private fun ShelfRow(
             )
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    text = book.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = primaryTextColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = primaryTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (updateBadgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(accentColor.copy(alpha = if (isDark) 0.24f else 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "+$updateBadgeCount 章",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accentColor
+                            )
+                        }
+                    }
+                }
                 Spacer(Modifier.height(3.dp))
                 Text(
                     text = "${BookImportManager.sourceTypeLabel(book.sourceType)} · ${book.category} · ${formatTime(book.lastReadAt)}",

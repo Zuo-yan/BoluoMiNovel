@@ -28,9 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Download
@@ -113,6 +115,7 @@ fun SfBookDetailScreen(
     val isCommentsLoadingMore by viewModel.isCommentsLoadingMore.collectAsStateWithLifecycle()
     val commentsHasMore by viewModel.commentsHasMore.collectAsStateWithLifecycle()
     val commentsError by viewModel.commentsError.collectAsStateWithLifecycle()
+    val reviewAiState by viewModel.reviewAiState.collectAsStateWithLifecycle()
     val localBook by viewModel.book.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val cloudMsg by viewModel.cloudShelfMsg.collectAsStateWithLifecycle()
@@ -380,7 +383,10 @@ fun SfBookDetailScreen(
                                                 hasMore = commentsHasMore,
                                                 error = commentsError,
                                                 onRetryInitial = { viewModel.loadComments(bookId, reviewKind) },
-                                                onLoadMore = { viewModel.loadMoreComments() }
+                                                onLoadMore = { viewModel.loadMoreComments() },
+                                                reviewAiState = reviewAiState,
+                                                onStartReviewAi = { viewModel.generateReviewAiSummary(bookId) },
+                                                onCancelReviewAi = { viewModel.cancelReviewAiSummary() }
                                             )
                                         }
                                     }
@@ -476,7 +482,10 @@ fun SfBookDetailScreen(
                                         hasMore = commentsHasMore,
                                         error = commentsError,
                                         onRetryInitial = { viewModel.loadComments(bookId, reviewKind) },
-                                        onLoadMore = { viewModel.loadMoreComments() }
+                                        onLoadMore = { viewModel.loadMoreComments() },
+                                        reviewAiState = reviewAiState,
+                                        onStartReviewAi = { viewModel.generateReviewAiSummary(bookId) },
+                                        onCancelReviewAi = { viewModel.cancelReviewAiSummary() }
                                     )
                                 }
                             }
@@ -867,7 +876,10 @@ private fun SfBookCommentsSection(
     hasMore: Boolean,
     error: String?,
     onRetryInitial: () -> Unit,
-    onLoadMore: () -> Unit
+    onLoadMore: () -> Unit,
+    reviewAiState: SfReviewAiUiState = SfReviewAiUiState.Idle,
+    onStartReviewAi: () -> Unit = {},
+    onCancelReviewAi: () -> Unit = {}
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
@@ -889,6 +901,14 @@ private fun SfBookCommentsSection(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+            if (reviewKind == SfReviewKind.LONG || reviewAiState !is SfReviewAiUiState.Idle) {
+                SfReviewAiSummaryCard(
+                    state = reviewAiState,
+                    reviewsLoading = isLoading,
+                    onGenerate = onStartReviewAi,
+                    onCancel = onCancelReviewAi
+                )
             }
             if (isLoading) {
                 Row(
@@ -1106,5 +1126,228 @@ private fun SfReviewBody(comment: SfComment, kind: SfReviewKind, textColor: Colo
         TextButton(onClick = { expanded = !expanded }) {
             Text(if (expanded) "收起书评" else "展开全文")
         }
+    }
+}
+
+@Composable
+private fun SfReviewAiSummaryCard(
+    state: SfReviewAiUiState,
+    reviewsLoading: Boolean,
+    onGenerate: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
+    val accentText = MaterialTheme.colorScheme.primary
+    val cardBg = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.07f)
+    val cardBorder = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.34f else 0.22f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(cardBg)
+            .border(0.8.dp, cardBorder, RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = accentText,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "AI 无剧透排雷",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = primaryText
+                )
+                Text(
+                    text = "基于读者长书评提炼看点、风格与潜在雷点，严禁剧透关键反转",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryText
+                )
+            }
+            if (state is SfReviewAiUiState.Success || state is SfReviewAiUiState.Error || state is SfReviewAiUiState.NoModelConfigured) {
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "收起排雷卡片",
+                        tint = secondaryText,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        when (state) {
+            is SfReviewAiUiState.Idle -> {
+                GlassCapsuleButton(
+                    text = "生成无剧透排雷速览",
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = onGenerate,
+                    filled = true,
+                    enabled = !reviewsLoading,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            is SfReviewAiUiState.Loading -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val progressPrefix = if (state.sourceLabel.isNotBlank()) {
+                            "正在分析（${state.sourceLabel}）…"
+                        } else {
+                            "正在生成无剧透排雷…"
+                        }
+                        val progressSuffix = if (state.receivedChars > 0) " · 已接收 ${state.receivedChars} 字" else ""
+                        Text(
+                            text = progressPrefix + progressSuffix,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = primaryText
+                        )
+                        Text(
+                            text = "完成后统一校验无剧透结构再展示，避免中途意外剧透",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryText
+                        )
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text("取消")
+                    }
+                }
+            }
+            is SfReviewAiUiState.NoModelConfigured -> {
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = primaryText.copy(alpha = 0.90f)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "重新检测模型",
+                        onClick = onGenerate,
+                        filled = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = "知道了",
+                        onClick = onCancel,
+                        filled = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            is SfReviewAiUiState.Error -> {
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                GlassCapsuleButton(
+                    text = "重试无剧透排雷",
+                    onClick = onGenerate,
+                    filled = false,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            is SfReviewAiUiState.Success -> {
+                val summary = state.summary
+                val metaLine = listOfNotNull(
+                    summary.sourceLabel.takeIf { it.isNotBlank() },
+                    summary.modelLabel.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (metaLine.isNotBlank()) {
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryText
+                    )
+                }
+                if (summary.highlights.isNotBlank()) {
+                    SfReviewAiSectionBlock(
+                        label = "看点",
+                        body = summary.highlights,
+                        tint = NovelColors.Mint
+                    )
+                }
+                if (summary.styleTone.isNotBlank()) {
+                    SfReviewAiSectionBlock(
+                        label = "风格定位",
+                        body = summary.styleTone,
+                        tint = accentText
+                    )
+                }
+                if (summary.potentialMines.isNotBlank()) {
+                    SfReviewAiSectionBlock(
+                        label = "潜在雷点",
+                        body = summary.potentialMines,
+                        tint = NovelColors.Amber
+                    )
+                }
+                if (summary.targetAudience.isNotBlank()) {
+                    SfReviewAiSectionBlock(
+                        label = "适合读者",
+                        body = summary.targetAudience,
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+                GlassCapsuleButton(
+                    text = "重新生成",
+                    onClick = onGenerate,
+                    filled = false,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SfReviewAiSectionBlock(
+    label: String,
+    body: String,
+    tint: Color
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = if (isDark) 0.14f else 0.09f))
+            .border(0.6.dp, tint.copy(alpha = if (isDark) 0.34f else 0.22f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = tint
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = primaryText
+        )
     }
 }

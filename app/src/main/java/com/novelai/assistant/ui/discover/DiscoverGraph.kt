@@ -7,6 +7,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import com.novelai.assistant.ui.novel.Routes
 
+internal const val SF_BOOK_LIST_DETAIL_ROUTE = "sf_book_list/{listId}"
+internal fun sfBookListDetailRoute(listId: String) = "sf_book_list/$listId"
+
 fun NavGraphBuilder.discoverGraph(
     navController: NavHostController,
     onOpenReader: (bookId: String, chapterIndex: Int) -> Unit,
@@ -75,7 +78,8 @@ fun NavGraphBuilder.discoverGraph(
     composable(Routes.SF_RECOMMENDATIONS) {
         SfExploreScreen(
             onBack = { navController.popBackStack() },
-            onOpenBookDetail = { navController.navigate(Routes.sfDetail(it)) }
+            onOpenBookDetail = { navController.navigate(Routes.sfDetail(it)) },
+            onOpenBookList = { listId -> navController.navigate(sfBookListDetailRoute(listId)) }
         )
     }
     composable(
@@ -83,6 +87,16 @@ fun NavGraphBuilder.discoverGraph(
         arguments = listOf(navArgument("bookId") { type = NavType.StringType })
     ) {
         SfExploreScreen(
+            onBack = { navController.popBackStack() },
+            onOpenBookDetail = { navController.navigate(Routes.sfDetail(it)) },
+            onOpenBookList = { listId -> navController.navigate(sfBookListDetailRoute(listId)) }
+        )
+    }
+    composable(
+        SF_BOOK_LIST_DETAIL_ROUTE,
+        arguments = listOf(navArgument("listId") { type = NavType.StringType })
+    ) {
+        SfBookListDetailScreen(
             onBack = { navController.popBackStack() },
             onOpenBookDetail = { navController.navigate(Routes.sfDetail(it)) }
         )

@@ -32,6 +32,10 @@ class SfSessionRepository @Inject constructor(
     val wealth = _wealth.asStateFlow()
     private val _cloudShelfRevision = MutableStateFlow(0L)
     val cloudShelfRevision = _cloudShelfRevision.asStateFlow()
+    private val bookListPreviewLock = Any()
+    private val bookListPreviewCache = object : LinkedHashMap<String, SfBookList>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SfBookList>?): Boolean = size > 64
+    }
     val safety = api.guard.state
     suspend fun acknowledgeCooldown() = api.guard.acknowledgeCooldown()
     suspend fun forceBypassSafety() = api.guard.forceBypass()
@@ -110,6 +114,7 @@ class SfSessionRepository @Inject constructor(
     }
 
     suspend fun search(keyword: String, page: Int = 1) = api.search(keyword, page)
+    suspend fun hotSearchWords() = api.hotSearchWords()
     suspend fun browseRank(sort: String = "hot", page: Int = 1) = api.browseRank(sort, page)
     suspend fun novelDetail(id: String) = api.novelDetail(id)
     suspend fun authorPortfolio(bookId: String) = authorClient.portfolio(bookId)
@@ -133,7 +138,17 @@ class SfSessionRepository @Inject constructor(
     suspend fun novelComments(novelId: String, page: Int = 1, kind: SfReviewKind = SfReviewKind.SHORT) =
         api.novelComments(novelId, page, kind = kind)
     suspend fun newRecommendations(page: Int = 1) = api.newRecommendations(page)
-    suspend fun relatedBookLists(id: String, page: Int = 1) = api.relatedBookLists(id, page)
+    suspend fun relatedBookLists(id: String, page: Int = 1) = api.relatedBookLists(id, page).also { lists ->
+        synchronized(bookListPreviewLock) {
+            lists.forEach { bookListPreviewCache[it.id] = it }
+        }
+    }
+    fun cachedBookListPreview(listId: String): SfBookList? = synchronized(bookListPreviewLock) {
+        bookListPreviewCache[listId]
+    }
+    suspend fun bookListDetail(listId: String) = api.bookListDetail(listId)
+    suspend fun bookListNovelsPage(listId: String, page: Int = 1, size: Int = 20) = api.bookListNovelsPage(listId, page, size)
+    suspend fun bookListNovels(listId: String, page: Int = 1, size: Int = 20) = api.bookListNovels(listId, page, size)
 
     suspend fun shelves() = lock.withLock { api.shelves(cookie) }
     suspend fun shelfBooks(id: String, name: String) = lock.withLock { api.shelfBooks(cookie, id, name) }

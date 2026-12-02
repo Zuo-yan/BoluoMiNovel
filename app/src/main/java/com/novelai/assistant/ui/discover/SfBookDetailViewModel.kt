@@ -3,6 +3,12 @@ package com.novelai.assistant.ui.discover
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.db.NovelDatabase
+import com.novelai.assistant.data.network.AiClientFactory
+import com.novelai.assistant.data.network.StreamEvent
+import com.novelai.assistant.data.repository.AiConfigRepository
+import com.novelai.assistant.data.repository.ApiProviderConfig
+import com.novelai.assistant.data.repository.TaskScene
+import com.novelai.assistant.data.repository.UsageRepository
 import com.novelai.assistant.data.sf.SfAuthorPortfolio
 import com.novelai.assistant.data.sf.SfBookDetail
 import com.novelai.assistant.data.sf.SfCloudShelf
@@ -17,6 +23,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -27,6 +34,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 internal fun mergeSfComments(
@@ -35,6 +43,9 @@ internal fun mergeSfComments(
 ): List<SfComment> = (existing + nextPage).distinctBy { it.id }
 
 internal const val SF_COMMENTS_PAGE_SIZE = 20
+
+internal fun resolveReviewAiMaxTokens(configured: Int): Int =
+    if (configured > 0) minOf(configured, 1536) else 1536
 
 data class SfCloudShelfState(
     val shelves: List<SfCloudShelf> = emptyList(),
@@ -51,6 +62,9 @@ class SfBookDetailViewModel @Inject constructor(
     private val library: SfLibraryRepository,
     private val db: NovelDatabase,
     private val downloads: SfDownloadManager,
+    private val aiConfigRepository: AiConfigRepository,
+    private val aiClientFactory: AiClientFactory,
+    private val usageRepository: UsageRepository,
     updateStore: SfUpdateCheckStore
 ) : ViewModel() {
     val updates = updateStore.updates
@@ -82,6 +96,15 @@ class SfBookDetailViewModel @Inject constructor(
     private var commentsBookId: String? = null
     private var commentsPage = 0
     private var commentsJob: Job? = null
+    private var cachedReviewBookId: String? = null
+    private var cachedShortReviews: List<SfComment> = emptyList()
+    private var cachedLongReviews: List<SfComment> = emptyList()
+
+    // 长书评 AI 无剧透排雷状态
+    private val _reviewAiState = MutableStateFlow<SfReviewAiUiState>(SfReviewAiUiState.Idle)
+    val reviewAiState = _reviewAiState.asStateFlow()
+    private var reviewAiJob: Job? = null
+    private var reviewAiGeneration = 0L
 
     // 作者作品集状态
     val authorNovels = MutableStateFlow<List<SfSearchResult>>(emptyList())
@@ -118,6 +141,16 @@ class SfBookDetailViewModel @Inject constructor(
     }
 
     fun loadBookDetail(rawId: String) {
+        val remoteCandidate = rawId.removePrefix("sf:")
+        if (cachedReviewBookId != remoteCandidate) {
+            cachedReviewBookId = remoteCandidate
+            cachedShortReviews = emptyList()
+            cachedLongReviews = emptyList()
+            reviewAiGeneration++
+            reviewAiJob?.cancel()
+            reviewAiJob = null
+            _reviewAiState.value = SfReviewAiUiState.Idle
+        }
         detailJob?.cancel()
         _isDetailLoading.value = true
         _detailError.value = null
@@ -242,7 +275,9 @@ class SfBookDetailViewModel @Inject constructor(
             try {
                 val list = session.novelComments(remoteId, 1, kind)
                 if (generation != commentsGeneration) return@launch
-                comments.value = mergeSfComments(emptyList(), list)
+                val merged = mergeSfComments(emptyList(), list)
+                comments.value = merged
+                updateCachedReviews(remoteId, kind, merged)
                 commentsPage = 1
                 commentsHasMore.value = list.size >= SF_COMMENTS_PAGE_SIZE
             } catch (e: CancellationException) {
@@ -270,6 +305,7 @@ class SfBookDetailViewModel @Inject constructor(
                 val before = comments.value
                 val merged = mergeSfComments(before, list)
                 comments.value = merged
+                updateCachedReviews(remoteId, kind, merged)
                 commentsPage = nextPage
                 // A short or duplicate-only page marks the end. This prevents
                 // an infinite "load more" loop on an unsupported cursor.
@@ -282,6 +318,189 @@ class SfBookDetailViewModel @Inject constructor(
                 if (generation == commentsGeneration) isCommentsLoadingMore.value = false
             }
         }
+    }
+
+    private fun updateCachedReviews(remoteId: String, kind: SfReviewKind, items: List<SfComment>) {
+        if (cachedReviewBookId != remoteId) {
+            cachedReviewBookId = remoteId
+            cachedShortReviews = emptyList()
+            cachedLongReviews = emptyList()
+        }
+        if (kind == SfReviewKind.LONG) {
+            cachedLongReviews = items
+        } else {
+            cachedShortReviews = items
+        }
+    }
+
+    private fun resolveReviewAiTarget(): Pair<ApiProviderConfig, String>? {
+        val candidates = listOfNotNull(
+            aiConfigRepository.resolveActive(TaskScene.COMPANION),
+            aiConfigRepository.resolveActive(TaskScene.CONTINUATION)
+        )
+        return candidates.firstNotNullOfOrNull { (provider, routedModel) ->
+            val model = routedModel.ifBlank { provider.selectedModel }.trim()
+            if (model.isNotBlank()) provider to model else null
+        }
+    }
+
+    fun generateReviewAiSummary(bookId: String) {
+        val target = resolveReviewAiTarget()
+        if (target == null) {
+            reviewAiGeneration++
+            reviewAiJob?.cancel()
+            reviewAiJob = null
+            _reviewAiState.value = SfReviewAiUiState.NoModelConfigured(
+                "尚未配置可用 AI 模型或未选择模型名称。请前往底部「设置 → 模型与 API」添加并启用服务商（支持 OpenAI / DeepSeek / Claude / Gemini 等 BYOK 密钥），即可一键生成无剧透排雷。"
+            )
+            return
+        }
+        val (provider, effectiveModel) = target
+        val effectiveProvider = provider.copy(selectedModel = effectiveModel)
+        val remoteId = bookId.removePrefix("sf:")
+
+        val generation = ++reviewAiGeneration
+        reviewAiJob?.cancel()
+        _reviewAiState.value = SfReviewAiUiState.Loading(receivedChars = 0, sourceLabel = "准备读取书评样本…")
+        reviewAiJob = viewModelScope.launch {
+            var promptTokens = 0L
+            var completionTokens = 0L
+            try {
+                val sameBookComments = commentsBookId == remoteId
+                val longList = when {
+                    cachedReviewBookId == remoteId && cachedLongReviews.isNotEmpty() -> cachedLongReviews
+                    sameBookComments && _reviewKind.value == SfReviewKind.LONG && comments.value.isNotEmpty() -> comments.value
+                    remoteId.matches(Regex("\\d+")) -> try {
+                        session.novelComments(remoteId, 1, SfReviewKind.LONG).also {
+                            if (it.isNotEmpty()) updateCachedReviews(remoteId, SfReviewKind.LONG, it)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    else -> emptyList()
+                }
+                if (generation != reviewAiGeneration) return@launch
+
+                val shortList = when {
+                    longList.size >= SfReviewAiAdvisor.MIN_LONG_REVIEWS_BEFORE_SHORT_SUPPLEMENT -> emptyList()
+                    cachedReviewBookId == remoteId && cachedShortReviews.isNotEmpty() -> cachedShortReviews
+                    sameBookComments && _reviewKind.value == SfReviewKind.SHORT && comments.value.isNotEmpty() -> comments.value
+                    remoteId.matches(Regex("\\d+")) -> try {
+                        session.novelComments(remoteId, 1, SfReviewKind.SHORT).also {
+                            if (it.isNotEmpty()) updateCachedReviews(remoteId, SfReviewKind.SHORT, it)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    else -> emptyList()
+                }
+                if (generation != reviewAiGeneration) return@launch
+
+                val bookTitle = _detailBook.value?.title?.ifBlank { book.value?.title }
+                    ?: book.value?.title
+                    ?: "当前作品"
+                val payload = SfReviewAiAdvisor.buildPromptPayload(
+                    detail = _detailBook.value,
+                    bookTitle = bookTitle,
+                    longReviews = longList,
+                    shortReviews = shortList
+                )
+                if (payload == null) {
+                    if (generation == reviewAiGeneration) {
+                        _reviewAiState.value = SfReviewAiUiState.Error("当前作品暂无可供分析的读者书评")
+                    }
+                    return@launch
+                }
+
+                _reviewAiState.value = SfReviewAiUiState.Loading(
+                    receivedChars = 0,
+                    sourceLabel = payload.sourceLabel
+                )
+                val raw = StringBuilder()
+                var streamError: String? = null
+
+                aiClientFactory.clientFor(effectiveProvider.kind)
+                    .streamChat(
+                        config = effectiveProvider,
+                        messages = payload.messages,
+                        maxTokens = resolveReviewAiMaxTokens(effectiveProvider.maxTokens),
+                        temperature = 0.35f
+                    )
+                    .collect { event ->
+                        if (generation != reviewAiGeneration) return@collect
+                        when (event) {
+                            is StreamEvent.Delta -> {
+                                raw.append(event.text)
+                                _reviewAiState.value = SfReviewAiUiState.Loading(
+                                    receivedChars = SfReviewAiAdvisor.codePointLength(raw.toString()),
+                                    sourceLabel = payload.sourceLabel
+                                )
+                            }
+                            is StreamEvent.Usage -> {
+                                promptTokens = maxOf(promptTokens, event.promptTokens)
+                                completionTokens = maxOf(completionTokens, event.completionTokens)
+                            }
+                            is StreamEvent.Error -> {
+                                streamError = event.message.ifBlank { "模型流式响应中断" }
+                            }
+                            is StreamEvent.Done -> Unit
+                        }
+                    }
+
+                if (generation != reviewAiGeneration) return@launch
+                if (streamError != null) {
+                    _reviewAiState.value = SfReviewAiUiState.Error(streamError!!)
+                    return@launch
+                }
+
+                val finalText = raw.toString().trim()
+                if (finalText.isBlank()) {
+                    _reviewAiState.value = SfReviewAiUiState.Error("模型未返回排雷结果，请稍后重试")
+                    return@launch
+                }
+                val summary = SfReviewAiAdvisor.parseSummary(
+                    rawText = finalText,
+                    reviewCount = payload.totalIncludedCount,
+                    sourceLabel = payload.sourceLabel,
+                    modelLabel = "${effectiveProvider.providerName} · $effectiveModel"
+                )
+                if (!summary.hasStructuredSections) {
+                    _reviewAiState.value = SfReviewAiUiState.Error(
+                        "模型返回内容未符合无剧透排雷结构，为避免意外剧透未展示原文，请重试"
+                    )
+                    return@launch
+                }
+                _reviewAiState.value = SfReviewAiUiState.Success(summary)
+            } catch (e: CancellationException) {
+                if (generation == reviewAiGeneration && _reviewAiState.value is SfReviewAiUiState.Loading) {
+                    _reviewAiState.value = SfReviewAiUiState.Idle
+                }
+                throw e
+            } catch (e: Exception) {
+                if (generation == reviewAiGeneration) {
+                    _reviewAiState.value = SfReviewAiUiState.Error(
+                        e.message?.ifBlank { null } ?: "AI 排雷分析失败，请检查模型配置与网络后重试"
+                    )
+                }
+            } finally {
+                if (promptTokens > 0 || completionTokens > 0) {
+                    withContext(NonCancellable) {
+                        runCatching { usageRepository.add(promptTokens, completionTokens) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelReviewAiSummary() {
+        reviewAiGeneration++
+        reviewAiJob?.cancel()
+        reviewAiJob = null
+        _reviewAiState.value = SfReviewAiUiState.Idle
     }
 
     fun loadAuthor(bookId: String) {

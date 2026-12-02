@@ -13,6 +13,7 @@ import com.novelai.assistant.data.prefs.SortDirection
 import com.novelai.assistant.data.sf.SfDownloadManager
 import com.novelai.assistant.data.sf.SfException
 import com.novelai.assistant.data.sf.SfFailureKind
+import com.novelai.assistant.data.sf.SfIncrementalDiff
 import com.novelai.assistant.data.sf.SfLibraryRepository
 import com.novelai.assistant.data.sf.SfSessionRepository
 import com.novelai.assistant.data.sf.SfShelfBook
@@ -119,6 +120,7 @@ class SfHomeViewModel @Inject constructor(
     val wealth = session.wealth
     val safety = session.safety
     val task = downloads.task
+    val queue = downloads.queue
     val updates = updateStore.updates
     val sortState = preferences.cloudSortState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BookshelfSortState())
@@ -323,26 +325,9 @@ class SfHomeViewModel @Inject constructor(
             try {
                 for (id in ids) {
                     ensureActive()
-                    val old = db.chapterDao().getByBook(id).map { it.id }.toSet()
                     try {
-                        val detail = session.novelDetail(id.removePrefix("sf:"))
-                        library.openBook(id.removePrefix("sf:"))
-                        val chapters = db.chapterDao().getByBook(id).filter { it.remoteId != null }
-                        val current = db.bookDao().getById(id)
-                        val added = if (old.isEmpty()) emptyList() else chapters.filter { it.id !in old }.map { it.id }
-                        val previous = updates.value[id]?.added.orEmpty()
-                        updateStore.put(
-                            id,
-                            ShelfUpdate(
-                                latest = detail.latestChapterTitle.ifBlank { chapters.lastOrNull()?.title.orEmpty() },
-                                time = detail.lastUpdateTime.replace("T", " "),
-                                unread = chapters.count { c ->
-                                    c.chapterIndex > (current?.takeIf { it.lastReadAt > 0 }?.currentReadingChapterIndex ?: -1)
-                                },
-                                added = (previous + added).distinct(),
-                                checkedAt = System.currentTimeMillis()
-                            )
-                        )
+                        val result = library.checkBookIncrementalUpdate(id, updates.value[id])
+                        updateStore.put(id, result.shelfUpdate)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -353,6 +338,7 @@ class SfHomeViewModel @Inject constructor(
                         if (e is SfException && e.kind in listOf(
                                 SfFailureKind.RISK,
                                 SfFailureKind.RATE_LIMIT,
+                                SfFailureKind.AUTH,
                                 SfFailureKind.SIGNATURE,
                                 SfFailureKind.CLIENT,
                                 SfFailureKind.COOLDOWN
@@ -375,14 +361,63 @@ class SfHomeViewModel @Inject constructor(
     fun downloadUpdates(id: String) {
         viewModelScope.launch {
             try {
-                val added = updates.value[id]?.added.orEmpty().toSet()
-                val targets = db.chapterDao().getByBook(id).filter { it.id in added && !it.downloaded }.map { it.id }
-                if (targets.isEmpty()) error("没有待下载的新增章节，请先检查更新")
-                downloads.start(id, targets)
+                val update = updates.value[id]
+                val candidates = update?.downloadableIds.orEmpty()
+                val targets = SfIncrementalDiff.filterDownloadableTargets(
+                    localChapters = db.chapterDao().getByBook(id),
+                    candidateIds = candidates
+                )
+                if (targets.isEmpty()) {
+                    val vipCount = update?.newVipCount ?: 0
+                    val msg = if (vipCount > 0) {
+                        "新增的 $vipCount 章均为未购 VIP 章节，已跳过自动下载"
+                    } else {
+                        "没有待下载的新增免费章节，请先检查更新"
+                    }
+                    error(msg)
+                }
+                downloads.enqueueBook(id, targets, update?.bookTitle, freeOnly = true)
+                _shelfMessage.value = ShelfMessage("已将 ${targets.size} 个新增可下载章节加入队列")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "无法下载新增章节") }
+            }
+        }
+    }
+
+    fun downloadAllUpdates(targetBookIds: Set<String>? = null) {
+        viewModelScope.launch {
+            try {
+                val allowedIds = targetBookIds ?: if (account.value != null) {
+                    state.value.books.map { "sf:${it.id}" }.toSet()
+                } else {
+                    localBooks.value.map { it.id }.toSet()
+                }
+                val snapshot = updates.value
+                val entries = mutableListOf<Pair<String, List<String>>>()
+                var totalChapters = 0
+                for ((bookId, update) in snapshot) {
+                    if (bookId !in allowedIds) continue
+                    val targets = SfIncrementalDiff.filterDownloadableTargets(
+                        localChapters = db.chapterDao().getByBook(bookId),
+                        candidateIds = update.downloadableIds
+                    )
+                    if (targets.isNotEmpty()) {
+                        entries += bookId to targets
+                        totalChapters += targets.size
+                    }
+                }
+                if (entries.isEmpty()) {
+                    _shelfMessage.value = ShelfMessage("暂无需要补下载的新增免费章节")
+                    return@launch
+                }
+                val addedBooks = downloads.enqueueBooks(entries, freeOnly = true)
+                _shelfMessage.value = ShelfMessage("已将 $addedBooks 本书共 $totalChapters 章新增内容加入下载队列")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "一键增量补下载失败") }
             }
         }
     }

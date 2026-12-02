@@ -121,6 +121,7 @@ fun SfScreen(
     val readingBooks by viewModel.readingBooks.collectAsStateWithLifecycle()
     val sortState by viewModel.sortState.collectAsStateWithLifecycle()
     val task by viewModel.task.collectAsStateWithLifecycle()
+    val queue by viewModel.queue.collectAsStateWithLifecycle()
     val cache by viewModel.cacheBytes.collectAsStateWithLifecycle()
     val shelfMessage by viewModel.shelfMessage.collectAsStateWithLifecycle()
 
@@ -216,9 +217,13 @@ fun SfScreen(
                                     )
                                     GlassCircleButton(
                                         icon = Icons.Rounded.Download,
-                                        contentDescription = "下载任务",
+                                        contentDescription = "下载队列",
                                         onClick = { tasks = true },
-                                        tint = if (task.running) accentText else primaryText
+                                        tint = when {
+                                            queue.circuitBroken -> MaterialTheme.colorScheme.error
+                                            queue.running || task.running -> accentText
+                                            else -> primaryText
+                                        }
                                     )
                                     CloudTopBarAvatarButton(
                                         onClick = onOpenCloudAccount
@@ -447,6 +452,32 @@ fun SfScreen(
                                 if (state.busy) {
                                     LinearProgressIndicator(Modifier.fillMaxWidth())
                                 }
+                                val visibleSfIds = remember(account, cloudBooks, locals) {
+                                    if (account != null) cloudBooks.map { "sf:${it.id}" }.toSet()
+                                    else locals.map { it.id }.toSet()
+                                }
+                                val visibleUpdates = visibleSfIds.mapNotNull { updates[it] }
+                                val pendingUpdateBooks = visibleUpdates.count { it.hasDownloadableUpdates }
+                                val pendingFreeChapters = visibleUpdates.sumOf { it.newFreeCount }
+                                if (pendingUpdateBooks > 0) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "发现 $pendingUpdateBooks 本更新 · 共 $pendingFreeChapters 章可补下载",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = accentText,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        GlassCapsuleButton(
+                                            text = "一键增量补下载",
+                                            onClick = { viewModel.downloadAllUpdates(visibleSfIds) },
+                                            filled = true
+                                        )
+                                    }
+                                }
                                 state.error?.let { message ->
                                     Surface(
                                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
@@ -541,8 +572,9 @@ fun SfScreen(
                         }
                     }
 
-                    if (task.chapterIds.isNotEmpty() && (task.running || task.paused || task.failures.isNotEmpty())) {
+                    if (queue.hasAnyItems && (queue.running || queue.paused || queue.circuitBroken || queue.pendingCount > 0)) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
+                            val active = queue.activeItem
                             GlassSectionCard(contentPadding = PaddingValues(14.dp)) {
                                 Row(
                                     modifier = Modifier
@@ -551,11 +583,19 @@ fun SfScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(Icons.Rounded.Download, contentDescription = null, tint = accentText)
+                                    Icon(
+                                        Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = if (queue.circuitBroken) MaterialTheme.colorScheme.error else accentText
+                                    )
                                     Text(
-                                        text = "${task.title} · ${task.completed}/${task.chapterIds.size} · 查看下载",
+                                        text = when {
+                                            queue.circuitBroken -> "下载队列已熔断暂停 · 点击查看原因"
+                                            active != null -> "${active.title} · ${active.completedCount}/${active.totalCount}（队列 ${queue.items.size} 本）"
+                                            else -> "下载队列（${queue.items.size} 本）· 查看管理"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = primaryText,
+                                        color = if (queue.circuitBroken) MaterialTheme.colorScheme.error else primaryText,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -740,32 +780,33 @@ fun SfScreen(
     if (tasks) {
         AdaptiveGlassSheet(onDismissRequest = { tasks = false }) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 580.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "下载任务",
+                    text = "批量下载队列（${queue.items.size}）",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = primaryText
                 )
-                if (task.chapterIds.isEmpty()) {
-                    Text(
-                        text = "暂无下载任务",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = secondaryText,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                } else {
-                    SfTaskCard(
-                        task = task,
-                        safety = safety,
-                        onPause = { viewModel.downloads.pause() },
-                        onResume = { viewModel.downloads.resume() },
-                        onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
-                        onForceBypassSafety = { viewModel.forceBypassSafety() }
-                    )
-                }
+                SfDownloadQueuePanel(
+                    queue = queue,
+                    safety = safety,
+                    onPause = { viewModel.downloads.pauseQueue() },
+                    onResume = { viewModel.downloads.resumeQueue() },
+                    onRemoveBook = { viewModel.downloads.removeBook(it) },
+                    onClearCompleted = { viewModel.downloads.clearCompleted() },
+                    onClearAll = { viewModel.downloads.clearQueue() },
+                    onQuickExport = { exportBookId ->
+                        tasks = false
+                        toolsBook = exportBookId
+                    },
+                    onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
+                    onForceBypassSafety = { viewModel.forceBypassSafety() }
+                )
             }
         }
     }
@@ -977,12 +1018,12 @@ private fun SfShelfBookGlassCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (update.added.isNotEmpty()) {
+                    if (update.hasDownloadableUpdates) {
                         TextButton(
                             onClick = onDownloadUpdate,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
-                            Text("下载新章", style = MaterialTheme.typography.labelSmall, color = accentText)
+                            Text("补下 ${update.newFreeCount} 章", style = MaterialTheme.typography.labelSmall, color = accentText)
                         }
                     }
                 }

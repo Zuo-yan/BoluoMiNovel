@@ -4,17 +4,42 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.novelai.assistant.data.sf.SfBrowseFilter
 import com.novelai.assistant.data.sf.SfCategory
+import com.novelai.assistant.data.sf.SfFinishFilter
+import com.novelai.assistant.data.sf.SfSearchHistoryCodec
+import com.novelai.assistant.data.sf.SfSearchHistoryStore
 import com.novelai.assistant.data.sf.SfSearchResult
 import com.novelai.assistant.data.sf.SfSessionRepository
 import com.novelai.assistant.data.sf.SfSysTag
+import com.novelai.assistant.data.sf.SfWordCountFilter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+internal const val SF_BROWSE_PAGE_SIZE = 20
+
+/**
+ * 合并榜单/筛选/搜索分页结果并按作品 id 去重：
+ * - 首屏与后续页均防重复 key 崩溃；
+ * - 当返回条数不足一页或全部为重复项（无净新增）时立即停止分页。
+ */
+internal fun mergeDistinctBrowsePage(
+    existing: List<SfSearchResult>,
+    incoming: List<SfSearchResult>,
+    pageSize: Int = SF_BROWSE_PAGE_SIZE
+): Pair<List<SfSearchResult>, Boolean> {
+    val merged = (existing + incoming).distinctBy { it.id }
+    val added = merged.size > existing.size
+    val hasMore = incoming.size >= pageSize && added
+    return merged to hasMore
+}
 
 data class SfBrowseUiState(
     val busy: Boolean = false,
@@ -23,7 +48,8 @@ data class SfBrowseUiState(
 
 @HiltViewModel
 class SfBrowseViewModel @Inject constructor(
-    private val session: SfSessionRepository
+    private val session: SfSessionRepository,
+    private val searchHistoryStore: SfSearchHistoryStore
 ) : ViewModel() {
     val safety = session.safety
 
@@ -47,6 +73,10 @@ class SfBrowseViewModel @Inject constructor(
 
     val officialTags = MutableStateFlow<List<SfSysTag>>(emptyList())
     val categories = MutableStateFlow<List<SfCategory>>(emptyList())
+    val hotSearchWords = MutableStateFlow<List<String>>(emptyList())
+
+    val searchHistory: StateFlow<List<String>> = searchHistoryStore.history
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _browseFilter = MutableStateFlow(SfBrowseFilter())
     val browseFilter = _browseFilter.asStateFlow()
@@ -61,25 +91,30 @@ class SfBrowseViewModel @Inject constructor(
     private var optionsJob: Job? = null
 
     fun search(query: String) {
-        if (query.isBlank()) {
+        val cleaned = SfSearchHistoryCodec.normalizeQueryForSearch(query)
+        if (cleaned.isBlank()) {
             loadRank()
             return
         }
         invalidateBrowsePage()
         browsePage = 1
         hasMoreBrowse.value = true
-        _searchQuery.value = query
+        _searchQuery.value = cleaned
         _isSearching.value = true
         _searchResults.value = emptyList()
+        viewModelScope.launch {
+            runCatching { searchHistoryStore.record(cleaned) }
+        }
         val revision = browseRevision
         browseJob?.cancel()
         browseJob = viewModelScope.launch {
             _state.update { it.copy(busy = true, error = null) }
             try {
-                val results = session.search(query)
+                val results = session.search(cleaned)
                 if (revision != browseRevision) return@launch
-                _searchResults.value = results
-                hasMoreBrowse.value = results.size >= 20
+                val (distinct, hasMore) = mergeDistinctBrowsePage(emptyList(), results)
+                _searchResults.value = distinct
+                hasMoreBrowse.value = hasMore
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -91,6 +126,18 @@ class SfBrowseViewModel @Inject constructor(
                     _state.update { it.copy(busy = false) }
                 }
             }
+        }
+    }
+
+    fun removeSearchHistory(keyword: String) {
+        viewModelScope.launch {
+            runCatching { searchHistoryStore.remove(keyword) }
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            runCatching { searchHistoryStore.clear() }
         }
     }
 
@@ -118,8 +165,9 @@ class SfBrowseViewModel @Inject constructor(
             try {
                 val list = browsePage(filter, selectedSort, 1)
                 if (revision != browseRevision) return@launch
-                _rankList.value = list
-                hasMoreBrowse.value = list.size >= 20
+                val (distinct, hasMore) = mergeDistinctBrowsePage(emptyList(), list)
+                _rankList.value = distinct
+                hasMoreBrowse.value = hasMore
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -135,16 +183,35 @@ class SfBrowseViewModel @Inject constructor(
     }
 
     fun fetchOfficialTags() {
-        if (optionsJob?.isActive == true || (officialTags.value.isNotEmpty() && categories.value.isNotEmpty())) return
-        // Metadata must not cancel the initial book request, or be cancelled by it.
+        val hasAll = officialTags.value.isNotEmpty() &&
+            categories.value.isNotEmpty() &&
+            hotSearchWords.value.isNotEmpty()
+        if (optionsJob?.isActive == true || hasAll) return
+        // 元数据（标签/分类/热词）彼此独立加载，单项失败绝不阻断其余项，也不覆盖作品列表的 error 状态。
         optionsJob = viewModelScope.launch {
-            try {
-                if (officialTags.value.isEmpty()) officialTags.value = session.fetchOfficialTags()
-                if (categories.value.isEmpty()) categories.value = session.fetchCategories()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { it.copy(error = e.message ?: "筛选选项加载失败") }
+            if (officialTags.value.isEmpty()) {
+                try {
+                    officialTags.value = session.fetchOfficialTags()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            if (categories.value.isEmpty()) {
+                try {
+                    categories.value = session.fetchCategories()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
+            if (hotSearchWords.value.isEmpty()) {
+                try {
+                    hotSearchWords.value = session.hotSearchWords()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -154,8 +221,44 @@ class SfBrowseViewModel @Inject constructor(
         loadRank()
     }
 
+    fun selectFinishFilter(finishFilter: SfFinishFilter) {
+        _browseFilter.update { it.copy(finishFilter = finishFilter) }
+        loadRank()
+    }
+
+    fun selectWordCountFilter(wordCountFilter: SfWordCountFilter) {
+        _browseFilter.update { it.copy(wordCountFilter = wordCountFilter) }
+        loadRank()
+    }
+
     fun loadMultiTagNovels(sysTagIds: List<Int>) {
         _browseFilter.update { it.copy(tagIds = sysTagIds.toSet()) }
+        loadRank()
+    }
+
+    fun applySheetFilters(
+        tagIds: Set<Int>,
+        finishFilter: SfFinishFilter,
+        wordCountFilter: SfWordCountFilter
+    ) {
+        _browseFilter.update {
+            it.copy(
+                tagIds = tagIds,
+                finishFilter = finishFilter,
+                wordCountFilter = wordCountFilter
+            )
+        }
+        loadRank()
+    }
+
+    fun clearActiveSheetFilters() {
+        _browseFilter.update {
+            it.copy(
+                tagIds = emptySet(),
+                finishFilter = SfFinishFilter.ALL,
+                wordCountFilter = SfWordCountFilter.ALL
+            )
+        }
         loadRank()
     }
 
@@ -185,15 +288,17 @@ class SfBrowseViewModel @Inject constructor(
                 if (newItems.isEmpty()) {
                     hasMoreBrowse.value = false
                 } else {
-                    browsePage = nextPage
-                    if (searching) {
-                        _searchResults.update { (it + newItems).distinctBy { item -> item.id } }
-                    } else {
-                        _rankList.update { (it + newItems).distinctBy { item -> item.id } }
+                    val existing = if (searching) _searchResults.value else _rankList.value
+                    val (merged, hasMore) = mergeDistinctBrowsePage(existing, newItems)
+                    if (merged.size > existing.size) {
+                        browsePage = nextPage
+                        if (searching) {
+                            _searchResults.value = merged
+                        } else {
+                            _rankList.value = merged
+                        }
                     }
-                    if (newItems.size < 20) {
-                        hasMoreBrowse.value = false
-                    }
+                    hasMoreBrowse.value = hasMore
                 }
             } catch (e: CancellationException) {
                 throw e

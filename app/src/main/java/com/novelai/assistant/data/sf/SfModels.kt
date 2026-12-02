@@ -25,7 +25,9 @@ data class SfSearchResult(
     val tags: List<String> = emptyList(),
     val point: Float = 0f,
     val markCount: Long = 0L,
-    val viewTimes: Long = 0L
+    val viewTimes: Long = 0L,
+    val charCount: Long = 0L,
+    val isFinish: Boolean? = null
 )
 
 data class SfSysTag(val id: Int, val name: String)

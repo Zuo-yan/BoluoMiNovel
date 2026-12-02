@@ -50,6 +50,7 @@ import com.novelai.assistant.ui.theme.NovelColors
 fun SfExploreScreen(
     onBack: () -> Unit,
     onOpenBookDetail: (String) -> Unit,
+    onOpenBookList: (String) -> Unit = {},
     viewModel: SfExploreViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -147,7 +148,9 @@ fun SfExploreScreen(
                                     Text(
                                         text = listOfNotNull(
                                             list.author.takeIf { it.isNotBlank() },
-                                            "共 ${list.totalBooks} 部作品"
+                                            "共 ${list.totalBooks} 部作品",
+                                            list.markCount.takeIf { it > 0 }?.let { "收藏 $it" },
+                                            list.recommendCount.takeIf { it > 0 }?.let { "推荐 $it" }
                                         ).joinToString(" · "),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = secondaryText
@@ -159,12 +162,25 @@ fun SfExploreScreen(
                                             color = secondaryText
                                         )
                                     }
-                                    GlassCapsuleButton(
-                                        text = if (expanded) "收起预览" else "预览 ${list.books.size} 部作品",
-                                        onClick = { expanded = !expanded },
-                                        filled = false,
-                                        enabled = list.books.isNotEmpty()
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassCapsuleButton(
+                                            text = "查看完整书单",
+                                            onClick = { onOpenBookList(list.id) },
+                                            filled = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (list.books.isNotEmpty()) {
+                                            GlassCapsuleButton(
+                                                text = if (expanded) "收起预览" else "快览 ${list.books.size} 部",
+                                                onClick = { expanded = !expanded },
+                                                filled = false,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
                                     if (expanded) {
                                         val chunked = list.books.chunked(columns)
                                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -187,10 +203,11 @@ fun SfExploreScreen(
                                             }
                                         }
                                         if (list.totalBooks > list.books.size) {
-                                            Text(
-                                                text = "接口仅提供这 ${list.books.size} 部预览作品，未展示完整书单。",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = secondaryText
+                                            GlassCapsuleButton(
+                                                text = "查看全部 ${list.totalBooks} 部作品与单主评语",
+                                                onClick = { onOpenBookList(list.id) },
+                                                filled = false,
+                                                modifier = Modifier.fillMaxWidth()
                                             )
                                         }
                                     }

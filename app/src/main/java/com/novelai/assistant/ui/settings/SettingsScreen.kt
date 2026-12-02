@@ -409,14 +409,7 @@ fun SettingsScreen(
             onContactChange = viewModel::setFeedbackContact,
             onIncludeDeviceInfoChange = viewModel::setFeedbackIncludeDeviceInfo,
             onSubmit = viewModel::submitFeedback,
-            onWriteAnother = viewModel::resetFeedbackAfterSuccess,
-            onDismiss = {
-                val shouldReset = feedbackState.submittedId != null
-                showFeedbackSheet = false
-                if (shouldReset) {
-                    viewModel.resetFeedbackAfterSuccess()
-                }
-            }
+            onDismiss = { showFeedbackSheet = false }
         )
     }
 }

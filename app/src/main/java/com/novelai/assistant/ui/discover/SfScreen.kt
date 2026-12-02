@@ -3,7 +3,10 @@ package com.novelai.assistant.ui.discover
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,14 +14,26 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Queue
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,16 +43,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.sf.BookExportFormat
+import com.novelai.assistant.data.sf.SfDownloadQueueState
 import com.novelai.assistant.data.sf.SfDownloadTask
+import com.novelai.assistant.data.sf.SfQueueItemStatus
 import com.novelai.assistant.data.sf.SfSafetyState
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.GlassCapsuleButton
@@ -220,7 +241,231 @@ fun SfTaskCard(
     }
 }
 
-private data class ExportChoice(val format: BookExportFormat, val ids: List<String>, val partial: Boolean, val name: String)
+/**
+ * 通用多书批量下载队列控制面板（供菠萝包页与书架页复用）。
+ */
+@Composable
+fun SfDownloadQueuePanel(
+    queue: SfDownloadQueueState,
+    safety: SfSafetyState,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onRemoveBook: (String) -> Unit,
+    onClearCompleted: () -> Unit,
+    onClearAll: () -> Unit,
+    onQuickExport: ((String) -> Unit)? = null,
+    onAcknowledgeCooldown: () -> Unit,
+    onForceBypassSafety: () -> Unit
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryColor = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val accentColor = MaterialTheme.colorScheme.primary
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SfSafetyNotice(safety, onAcknowledgeCooldown, onForceBypassSafety)
+
+        if (queue.circuitBroken) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.55f else 0.85f),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "已触发全局风控/限流熔断",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = queue.statusMessage.ifBlank { "整条队列已自动暂停并保留进度，请确认安全后再手动恢复。" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+        }
+
+        if (queue.items.isEmpty()) {
+            Text(
+                text = "当前下载队列为空，可在书架多选菠萝包书籍或使用「一键增量补下载」加入队列。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = secondaryColor,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+            return
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (queue.running) {
+                GlassCapsuleButton(
+                    text = "暂停队列",
+                    icon = Icons.Rounded.Pause,
+                    filled = false,
+                    onClick = onPause
+                )
+            } else if (queue.pendingCount > 0 || queue.items.any { it.failures.isNotEmpty() }) {
+                GlassCapsuleButton(
+                    text = if (queue.circuitBroken) "手动恢复队列" else "继续队列",
+                    icon = Icons.Rounded.PlayArrow,
+                    filled = true,
+                    onClick = onResume
+                )
+            }
+            if (queue.completedCount > 0) {
+                TextButton(onClick = onClearCompleted) {
+                    Text("清理已完成")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onClearAll) {
+                Text("清空队列", color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        if (queue.statusMessage.isNotBlank() && !queue.circuitBroken) {
+            Text(
+                text = queue.statusMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = secondaryColor
+            )
+        }
+
+        queue.items.forEach { item ->
+            val statusLabel = when (item.status) {
+                SfQueueItemStatus.RUNNING -> "下载中"
+                SfQueueItemStatus.QUEUED -> "排队中"
+                SfQueueItemStatus.PAUSED -> "已暂停"
+                SfQueueItemStatus.COMPLETED -> "已完成"
+                SfQueueItemStatus.FAILED -> "已终止"
+            }
+            val badgeBg = when (item.status) {
+                SfQueueItemStatus.RUNNING -> accentColor.copy(alpha = if (isDark) 0.25f else 0.14f)
+                SfQueueItemStatus.COMPLETED -> NovelColors.Mint.copy(alpha = if (isDark) 0.24f else 0.16f)
+                SfQueueItemStatus.PAUSED -> NovelColors.Amber.copy(alpha = if (isDark) 0.24f else 0.16f)
+                SfQueueItemStatus.FAILED -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                SfQueueItemStatus.QUEUED -> if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+            }
+            val badgeFg = when (item.status) {
+                SfQueueItemStatus.RUNNING -> accentColor
+                SfQueueItemStatus.COMPLETED -> if (isDark) NovelColors.Mint else Color(0xFF0A7D56)
+                SfQueueItemStatus.PAUSED -> if (isDark) NovelColors.Amber else Color(0xFF9C5B00)
+                SfQueueItemStatus.FAILED -> MaterialTheme.colorScheme.error
+                SfQueueItemStatus.QUEUED -> secondaryColor
+            }
+
+            Surface(
+                color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.035f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${item.message} · ${item.completedCount}/${item.totalCount} 章" +
+                                    (if (item.failures.isNotEmpty()) " · 跳过 ${item.failures.size}" else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeBg)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeFg
+                            )
+                        }
+                        IconButton(
+                            onClick = { onRemoveBook(item.bookId) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "移出队列",
+                                tint = secondaryColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    if (item.totalCount > 0 && (item.status == SfQueueItemStatus.RUNNING || item.completedCount > 0)) {
+                        LinearProgressIndicator(
+                            progress = { item.progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+
+                    if (item.status == SfQueueItemStatus.COMPLETED && onQuickExport != null && item.completedCount > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            GlassCapsuleButton(
+                                text = "快捷导出",
+                                icon = Icons.Rounded.FileUpload,
+                                filled = false,
+                                onClick = { onQuickExport(item.bookId) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class ExportChoice(
+    val format: BookExportFormat,
+    val ids: List<String>,
+    val partial: Boolean,
+    val name: String,
+    val includeIllustrations: Boolean
+)
 
 @Composable
 fun SfBookToolsDialog(
@@ -233,12 +478,21 @@ fun SfBookToolsDialog(
     val book by viewModel.book.collectAsStateWithLifecycle()
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val exporting by viewModel.exporting.collectAsStateWithLifecycle()
+    val exportProgress by viewModel.exportProgress.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val successMessage by viewModel.successMessage.collectAsStateWithLifecycle()
-    val task by viewModel.task.collectAsStateWithLifecycle()
+    val queue by viewModel.queue.collectAsStateWithLifecycle()
     val safety by viewModel.safety.collectAsStateWithLifecycle()
+    val currentBookTask = remember(queue, bookId) {
+        queue.items.firstOrNull { it.bookId == bookId }?.toLegacyTask(queue.running)
+    }
+    val otherActiveBook = remember(queue, bookId) {
+        queue.activeItem?.takeIf { it.bookId != bookId && queue.running }
+    }
     var from by remember(bookId, currentChapterIndex) { mutableStateOf((currentChapterIndex + 1).toString()) }
     var to by remember(bookId, currentChapterIndex) { mutableStateOf((currentChapterIndex + 1).toString()) }
+    var selectedFormat by remember { mutableStateOf(BookExportFormat.EPUB) }
+    var includeIllustrations by remember { mutableStateOf(true) }
     var pending by remember { mutableStateOf<ExportChoice?>(null) }
     var confirmPartial by remember { mutableStateOf<ExportChoice?>(null) }
 
@@ -246,7 +500,13 @@ fun SfBookToolsDialog(
         val choice = pending
         pending = null
         if (uri != null && choice != null) {
-            viewModel.export(uri, choice.format, choice.ids, choice.partial)
+            viewModel.export(
+                uri = uri,
+                format = choice.format,
+                chapterIds = choice.ids,
+                allowPartial = choice.partial,
+                includeIllustrations = choice.includeIllustrations
+            )
         }
     }
 
@@ -265,6 +525,7 @@ fun SfBookToolsDialog(
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val titleColor = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
     val accentColor = MaterialTheme.colorScheme.primary
 
     AdaptiveGlassDialog(
@@ -273,7 +534,7 @@ fun SfBookToolsDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 580.dp)
+                .heightIn(max = 600.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -286,7 +547,7 @@ fun SfBookToolsDialog(
             Text(
                 text = "${book?.title.orEmpty()} · ${chapters.size} 章",
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = secondaryColor
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -320,27 +581,41 @@ fun SfBookToolsDialog(
                     onClick = { from = "1"; to = chapters.size.toString() }
                 )
             }
-            GlassCapsuleButton(
-                text = "下载所选章节供离线阅读",
-                onClick = { viewModel.download(from.toIntOrNull() ?: 0, to.toIntOrNull() ?: 0) },
-                filled = true,
-                enabled = !task.running && chapters.isNotEmpty(),
-                icon = Icons.Rounded.Download,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                val enqueueOnly = queue.running || queue.paused || queue.circuitBroken
+                GlassCapsuleButton(
+                    text = if (enqueueOnly) "加入下载队列" else "下载所选章节",
+                    onClick = {
+                        val b = from.toIntOrNull() ?: 0
+                        val e = to.toIntOrNull() ?: 0
+                        if (enqueueOnly) viewModel.enqueueDownload(b, e) else viewModel.download(b, e)
+                    },
+                    filled = true,
+                    enabled = chapters.isNotEmpty(),
+                    icon = if (enqueueOnly) Icons.Rounded.Queue else Icons.Rounded.Download,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             Text(
-                text = "只获取免费及账号已购正文。已下载章节会被复用；登录失效时任务暂停。",
+                text = when {
+                    queue.circuitBroken -> "当前批量队列已触发风控/限流熔断暂停，新选章节将仅加入排队，待手动恢复后下载。"
+                    queue.paused -> "当前批量队列已暂停，新选章节将加入排队，恢复队列后自动继续。"
+                    otherActiveBook != null -> "队列正在下载《${otherActiveBook.title}》，本书将按顺序自动排队下载。"
+                    else -> "只获取免费及账号已购正文。已下载章节会被复用；遇风控、限流或登录失效将自动熔断暂停队列。"
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (queue.circuitBroken) MaterialTheme.colorScheme.error else secondaryColor
             )
-            SfTaskCard(
-                task = task,
-                safety = safety,
-                onPause = { viewModel.downloads.pause() },
-                onResume = { viewModel.downloads.resume() },
-                onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
-                onForceBypassSafety = { viewModel.forceBypassSafety() }
-            )
+            currentBookTask?.let { bookTask ->
+                SfTaskCard(
+                    task = bookTask,
+                    safety = safety,
+                    onPause = { viewModel.downloads.pause() },
+                    onResume = { viewModel.downloads.resume() },
+                    onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
+                    onForceBypassSafety = { viewModel.forceBypassSafety() }
+                )
+            }
             Text(
                 text = "导出所选范围",
                 style = MaterialTheme.typography.titleSmall,
@@ -349,32 +624,98 @@ fun SfBookToolsDialog(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 BookExportFormat.entries.forEach { format ->
-                    GlassCapsuleButton(
-                        text = format.extension.uppercase(),
-                        filled = false,
-                        enabled = !exporting && !task.running && pending == null,
-                        onClick = {
-                            val begin = from.toIntOrNull() ?: 0
-                            val end = to.toIntOrNull() ?: 0
-                            if (begin < 1 || end < begin || end > chapters.size) {
-                                viewModel.showError("章节范围无效")
-                                return@GlassCapsuleButton
-                            }
-                            val selected = chapters.subList(begin - 1, end)
-                            if (selected.none { it.content.isNotBlank() }) {
-                                viewModel.showError("请先下载所选章节")
-                                return@GlassCapsuleButton
-                            }
-                            val partial = selected.any { it.content.isBlank() }
-                            val name = "${book?.title.orEmpty().replace(Regex("[\\\\/:*?\"<>|]"), "_")}_${begin}-${end}${if (partial) "_不完整" else ""}.${format.extension}"
-                            val choice = ExportChoice(format, selected.map { it.id }, partial, name)
-                            if (partial) confirmPartial = choice else launch(choice)
+                    GlassFilterPill(
+                        label = when (format) {
+                            BookExportFormat.TXT -> "TXT"
+                            BookExportFormat.MARKDOWN -> "Markdown"
+                            BookExportFormat.EPUB -> "EPUB"
                         },
-                        modifier = Modifier.weight(1f)
+                        selected = selectedFormat == format,
+                        onClick = { selectedFormat = format }
                     )
                 }
             }
-            if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            AnimatedVisibility(visible = selectedFormat == BookExportFormat.EPUB) {
+                Surface(
+                    color = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "打包章节插图（离线可读）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = titleColor
+                            )
+                            Text(
+                                text = "自动下载正文插图并写入 EPUB，同图去重；单图失败自动回退文字占位。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryColor
+                            )
+                        }
+                        Switch(
+                            checked = includeIllustrations,
+                            onCheckedChange = { includeIllustrations = it },
+                            enabled = !exporting
+                        )
+                    }
+                }
+            }
+            GlassCapsuleButton(
+                text = "导出为 ${selectedFormat.extension.uppercase()}",
+                icon = Icons.Rounded.FileUpload,
+                filled = true,
+                enabled = !exporting && pending == null && chapters.isNotEmpty(),
+                onClick = {
+                    val begin = from.toIntOrNull() ?: 0
+                    val end = to.toIntOrNull() ?: 0
+                    if (begin < 1 || end < begin || end > chapters.size) {
+                        viewModel.showError("章节范围无效")
+                        return@GlassCapsuleButton
+                    }
+                    val selected = chapters.subList(begin - 1, end)
+                    if (selected.none { it.content.isNotBlank() }) {
+                        viewModel.showError("请先下载所选章节")
+                        return@GlassCapsuleButton
+                    }
+                    val partial = selected.any { it.content.isBlank() }
+                    val safeTitle = book?.title.orEmpty().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val name = "${safeTitle}_${begin}-${end}${if (partial) "_不完整" else ""}.${selectedFormat.extension}"
+                    val choice = ExportChoice(
+                        format = selectedFormat,
+                        ids = selected.map { it.id },
+                        partial = partial,
+                        name = name,
+                        includeIllustrations = selectedFormat == BookExportFormat.EPUB && includeIllustrations
+                    )
+                    if (partial) confirmPartial = choice else launch(choice)
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (exporting) {
+                val prog = exportProgress
+                if (prog != null && prog.totalChapters > 0) {
+                    LinearProgressIndicator(
+                        progress = { prog.fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = prog.message.ifBlank { "正在导出 ${prog.completedChapters}/${prog.totalChapters} 章" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryColor
+                    )
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
             successMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = accentColor) }
             error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             Row(
@@ -413,13 +754,13 @@ fun SfBookToolsDialog(
                     Text(
                         text = "仅导出已取得正文的章节，并在文件中附上缺章说明。",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = secondaryColor
                     )
                     missing.take(20).forEach {
                         Text(
                             text = "${it.chapterIndex + 1}. ${it.title}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = secondaryColor
                         )
                     }
                 }
