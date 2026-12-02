@@ -189,6 +189,8 @@ data class CreationProjectEntity(
     val firstChapterDraft: String = "",
     val lengthModeId: String = "standard_chapter",
     val linkedBookId: String? = null,
+    val conversationSummary: String = "",
+    val contextWindowMessages: Int = 20,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

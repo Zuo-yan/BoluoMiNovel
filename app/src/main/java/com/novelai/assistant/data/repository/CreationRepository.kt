@@ -144,8 +144,11 @@ class CreationRepository @Inject constructor(
     suspend fun getEnabledReferences(projectId: String): List<CreationReferenceEntity> =
         referenceDao.getEnabledByProject(projectId)
 
-    suspend fun recentMessages(projectId: String, limit: Int = 14): List<CreationMessageEntity> =
-        messageDao.getRecent(projectId, limit).reversed()
+    suspend fun recentMessages(projectId: String, limit: Int = 20): List<CreationMessageEntity> =
+        messageDao.getRecent(projectId, limit.coerceIn(8, 60)).reversed()
+
+    suspend fun getAllMessages(projectId: String): List<CreationMessageEntity> =
+        messageDao.getAllByProject(projectId)
 
     suspend fun createProject(
         title: String = "",
@@ -182,6 +185,30 @@ class CreationRepository @Inject constructor(
         existing.linkedBookId
             ?.takeIf { it.isNotBlank() }
             ?.let { linkedId -> bookRepository.updateBookTitle(linkedId, clean) }
+        return updated
+    }
+
+    /** 更新项目的早期讨论长期共识记忆 */
+    suspend fun updateConversationSummary(projectId: String, summary: String): CreationProjectEntity? {
+        val existing = projectDao.getById(projectId) ?: return null
+        val updated = existing.copy(
+            conversationSummary = summary.trim(),
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.upsert(updated)
+        return updated
+    }
+
+    /** 更新项目近期直传原话的滑动窗口条数（限制在 8..60 条） */
+    suspend fun updateContextWindowMessages(projectId: String, limit: Int): CreationProjectEntity? {
+        val existing = projectDao.getById(projectId) ?: return null
+        val bounded = limit.coerceIn(8, 60)
+        if (existing.contextWindowMessages == bounded) return existing
+        val updated = existing.copy(
+            contextWindowMessages = bounded,
+            updatedAt = System.currentTimeMillis()
+        )
+        projectDao.upsert(updated)
         return updated
     }
 

@@ -1,16 +1,42 @@
 package com.novelai.assistant.domain
 
+import com.novelai.assistant.data.db.CreationMessageEntity
 import com.novelai.assistant.data.db.CreationProjectEntity
 import com.novelai.assistant.data.db.CreationReferenceEntity
 import com.novelai.assistant.data.db.ReferenceRole
 import com.novelai.assistant.data.network.ChatMessage
+import kotlin.math.ceil
+
+/**
+ * 当前创作项目上下文状态快照，用于 UI 透明展示给作者：
+ * 哪些内容作为永久设定常驻、保留了多少条近期原话、有多少较早讨论已浓缩进记忆。
+ */
+data class CreationContextSnapshot(
+    val projectOverviewChars: Int = 0,
+    val referenceCount: Int = 0,
+    val referenceInjectedChars: Int = 0,
+    val summaryChars: Int = 0,
+    val totalMessages: Int = 0,
+    val windowLimit: Int = 20,
+    val includedRecentMessages: Int = 0,
+    val overflowMessages: Int = 0,
+    val estimatedTotalChars: Int = 0,
+    val estimatedTokens: Int = 0,
+    val modelContextLimit: Int? = null,
+    val hasMasterOutline: Boolean = false,
+    val hasUpcomingPlan: Boolean = false
+) {
+    val hasNeedsCompression: Boolean get() = overflowMessages > 0 && summaryChars == 0
+    val hasOverflow: Boolean get() = overflowMessages > 0
+}
 
 /**
  * 从零创作 Prompt 构建器：
- * 1. 共创讨论（讨论世界观/人物/剧情走向，引导收敛后产出双层大纲）
+ * 1. 共创讨论（讨论世界观/人物/剧情走向，注入长期共识记忆 + 滑动原话窗口）
  * 2. AI 提案（一次性提供 3 套差异鲜明的剧情走向供点选）
  * 3. 主题自由发挥（仅给主题/脑洞 + 可选资料，自动构思全套书名+大纲+细纲）
  * 4. 第一章正文写作（融入 Sepia 叙事规则、深度去 AI 味、参考资料约束与黄金开篇钩子）
+ * 5. 早期讨论滚动浓缩（防聊长后忘设定）
  */
 object CreationPromptBuilder {
 
@@ -43,15 +69,16 @@ object CreationPromptBuilder {
                 appendLine("1. 与作者共同打磨核心卖点、主角欲望与缺陷、金手指/核心规则、开篇前三章冲突以及中长期剧情主线；")
                 appendLine("2. 如果挂载了参考资料（世界观/人设/文风范例），必须先精准吸收其中的设定要点再展开讨论；")
                 appendLine("3. 每次回复都要避免泛泛而谈的套话，提出 **1~2 个聚焦的关键决策问题**，帮助作者把模糊想法具体化；")
-                appendLine("4. 每次回复末尾**必须**附上 `[[DIRECTIONS]]` 区块，给出 **2~4 个差异鲜明、可直接点选的剧情方向或设定分支**（每条 15~45 字）；")
+                appendLine("4. 每次回复末尾**必须**附上 `[[DIRECTIONS]]` 区块，给出 **2~4 个差异鲜明、可直接点选的剧情方向或设定分支**（每条 15~45 字）；若本轮同时抛出 2 个及以上问题或可组合选项，请在每条前用 `[问题1] ` / `[分支A] ` 标明归属，方便作者多选组合回复；")
                 appendLine("5. 当核心主线已经聊透或作者明确表示“定稿/出大纲”时，可一并附上 `[[BOOK_TITLE]]`、`[[MASTER_OUTLINE]]` 与 `[[UPCOMING_PLAN]]`（6~8 章细纲）供一键采纳。")
             }
             appendLine()
             appendDirectionsExample()
         }
 
+        val windowLimit = project.contextWindowMessages.coerceIn(8, 60)
         val messages = mutableListOf(ChatMessage("system", system))
-        messages.addAll(history.takeLast(14))
+        messages.addAll(history.takeLast(windowLimit))
         val finalUser = if (requestSynthesizeOutline) {
             userMessage.ifBlank {
                 "请综合我们的全部讨论、题材定位与参考资料，帮我定稿书名、全书主线总纲和前 6~8 章分章细纲。"
@@ -90,11 +117,12 @@ object CreationPromptBuilder {
             appendLine("- 书名：《示例书名2》 | 核心卖点：... | 主角：... | 主线走向：... | 开篇切入：...")
             appendLine("- 书名：《示例书名3》 | 核心卖点：... | 主角：... | 主线走向：... | 开篇切入：...")
             appendLine("[[/PROPOSALS]]")
-            appendLine("4. 最后附上 `[[DIRECTIONS]]` 给出 2~3 个追问或调整口味的方向（如更偏轻松吐槽/更偏暗黑权谋/强化某配角戏份）。")
+            appendLine("4. 最后附上 `[[DIRECTIONS]]` 给出 2~3 个追问或调整口味的方向（如更偏轻松吐槽/更偏暗黑权谋/强化某配角戏份），可用 `[方向] ` / `[微调] ` 前缀标注便于作者多选组合。")
         }
 
+        val windowLimit = project.contextWindowMessages.coerceIn(8, 60)
         val messages = mutableListOf(ChatMessage("system", system))
-        messages.addAll(history.takeLast(8))
+        messages.addAll(history.takeLast(minOf(windowLimit, 24)))
         val prompt = userHint.trim().ifBlank {
             if (project.themePrompt.isNotBlank() || project.genreTags.isNotBlank()) {
                 "请结合我的主题灵感与参考资料，给我 3 套风格和走向完全不同的小说策划方案。"
@@ -264,7 +292,8 @@ object CreationPromptBuilder {
             project.themePrompt.isNotBlank() ||
             project.genreTags.isNotBlank() ||
             project.masterOutline.isNotBlank() ||
-            project.upcomingPlan.isNotBlank()
+            project.upcomingPlan.isNotBlank() ||
+            project.conversationSummary.isNotBlank()
         if (!hasMeta) {
             appendLine("（当前为全新空白创作项目，尚未定稿书名与大纲。）")
             appendLine()
@@ -274,6 +303,10 @@ object CreationPromptBuilder {
         if (project.title.isNotBlank()) appendLine("• 暂定书名：《${project.title}》")
         if (project.genreTags.isNotBlank()) appendLine("• 题材标签：${project.genreTags}")
         if (project.themePrompt.isNotBlank()) appendLine("• 主题 / 核心脑洞：${project.themePrompt.trim()}")
+        if (project.conversationSummary.isNotBlank()) {
+            appendLine("• 早期讨论共识记忆（更早对话已浓缩保留，以下已敲定设定须持续遵守）：")
+            appendLine(project.conversationSummary.trim())
+        }
         if (project.masterOutline.isNotBlank()) {
             appendLine("• 已有主线总纲：")
             appendLine(project.masterOutline.trim())
@@ -284,6 +317,84 @@ object CreationPromptBuilder {
         }
         appendLine("=== 项目设定结束 ===")
         appendLine()
+    }
+
+    /**
+     * 统计当前项目在下次发给 AI 时将实际组装的上下文长度与记忆构成。
+     */
+    fun inspectContext(
+        project: CreationProjectEntity?,
+        references: List<CreationReferenceEntity>,
+        allMessages: List<CreationMessageEntity>,
+        modelContextLimit: Int?
+    ): CreationContextSnapshot {
+        val safeProject = project ?: CreationProjectEntity(id = "temp")
+        val windowLimit = safeProject.contextWindowMessages.coerceIn(8, 60)
+        val enabledRefs = references.filter { it.enabled }
+        val refBlock = CreationCodec.buildReferenceContextBlock(
+            references = enabledRefs,
+            query = "${safeProject.title} ${safeProject.themePrompt} ${safeProject.genreTags}"
+        )
+        val overviewChars = buildString { appendProjectOverview(safeProject) }.length
+        val recentSlice = allMessages.takeLast(windowLimit)
+        val recentChars = recentSlice.sumOf { it.content.length }
+        val overflowCount = (allMessages.size - recentSlice.size).coerceAtLeast(0)
+        val promptRuleOverhead = 450
+        val totalChars = overviewChars + refBlock.length + recentChars + promptRuleOverhead
+        // 中文对话+设定混合经验系数：约 0.72 Token / 字符
+        val estTokens = ceil(totalChars * 0.72).toInt().coerceAtLeast(0)
+
+        return CreationContextSnapshot(
+            projectOverviewChars = overviewChars,
+            referenceCount = enabledRefs.size,
+            referenceInjectedChars = refBlock.length,
+            summaryChars = safeProject.conversationSummary.trim().length,
+            totalMessages = allMessages.size,
+            windowLimit = windowLimit,
+            includedRecentMessages = recentSlice.size,
+            overflowMessages = overflowCount,
+            estimatedTotalChars = totalChars,
+            estimatedTokens = estTokens,
+            modelContextLimit = modelContextLimit?.takeIf { it > 0 },
+            hasMasterOutline = safeProject.masterOutline.isNotBlank(),
+            hasUpcomingPlan = safeProject.upcomingPlan.isNotBlank()
+        )
+    }
+
+    /**
+     * 构建早期讨论浓缩摘要 Prompt：将已滑出原话窗口的旧消息与现有摘要融合提炼，确保核心设定不遗忘。
+     */
+    fun compressHistoryMessages(
+        project: CreationProjectEntity,
+        existingSummary: String,
+        overflowMessages: List<CreationMessageEntity>
+    ): List<ChatMessage> {
+        val system = """
+            你是小说策划项目的长期记忆归档助手。请把【已有长期记忆】与即将滑出短期聊天窗口的【更早对话记录】合并浓缩为精炼可靠的设定备忘录，确保 AI 在后续几十轮讨论中绝不遗忘作者拍板的关键设定。
+            要求：
+            1. 严格提炼已确认的核心信息，用简明分点（纯文本，不要输出 [[...]] 协议标签）：
+               - 【核心卖点与基调】
+               - 【主角与关键角色（姓名/性格/关系/金手指）】
+               - 【世界观与核心规则】
+               - 【作者否决或明确回避的点】
+               - 【待继续推进的悬念或问题】
+            2. 控制在 220~500 字以内，只写具体事实与已达成的共识，不要废话客套。
+        """.trimIndent()
+        val user = buildString {
+            if (project.title.isNotBlank()) appendLine("作品名：《${project.title}》")
+            if (existingSummary.isNotBlank()) {
+                appendLine("【已有早期共识记忆】")
+                appendLine(existingSummary.trim())
+                appendLine()
+            }
+            appendLine("【待归档的更早对话内容】")
+            overflowMessages.takeLast(28).forEach { msg ->
+                val speaker = if (msg.role == "user") "作者" else "AI策划"
+                val snippet = msg.content.replace(Regex("\\s+"), " ").trim().take(420)
+                appendLine("- $speaker：$snippet")
+            }
+        }
+        return listOf(ChatMessage("system", system), ChatMessage("user", user))
     }
 
     private fun StringBuilder.appendOutlinePackageSpec() {

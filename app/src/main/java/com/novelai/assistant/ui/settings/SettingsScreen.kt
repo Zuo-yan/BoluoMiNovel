@@ -463,9 +463,13 @@ private fun SettingsListPane(
                             }
                         )
 
+                    val thinkingTag = config.thinkingEffort
+                        .takeIf { it != com.novelai.assistant.data.network.ThinkingEffort.DEFAULT }
+                        ?.let { " · 思考:${it.shortLabel}" }
+                        .orEmpty()
                     SettingRow(
                         title = config.providerName,
-                        subtitle = "${config.selectedModel.ifBlank { "未选模型" }} · ${config.baseUrl}",
+                        subtitle = "${config.selectedModel.ifBlank { "未选模型" }}$thinkingTag · ${config.baseUrl}",
                         icon = Icons.Rounded.Key,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = rowModifier,

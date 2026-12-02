@@ -62,10 +62,32 @@ object AiProtocol {
         return merged
     }
 
+    /** 根据档位、自定义预算和协议类型解析思考 Token 预算；DEFAULT 返回 null */
+    internal fun resolveThinkingBudget(
+        effort: ThinkingEffort,
+        customBudget: Int?,
+        kind: ProviderKind
+    ): Int? = when (effort) {
+        ThinkingEffort.DEFAULT -> null
+        ThinkingEffort.OFF -> 0
+        ThinkingEffort.LOW -> customBudget?.takeIf { it > 0 } ?: 2048
+        ThinkingEffort.MEDIUM -> customBudget?.takeIf { it > 0 } ?: if (kind == ProviderKind.ANTHROPIC) 6144 else 8192
+        ThinkingEffort.HIGH -> customBudget?.takeIf { it > 0 } ?: if (kind == ProviderKind.ANTHROPIC) 12288 else 16384
+    }
+
+    private fun reasoningEffortWireValue(effort: ThinkingEffort): String? = when (effort) {
+        ThinkingEffort.DEFAULT -> null
+        ThinkingEffort.OFF -> "none"
+        ThinkingEffort.LOW -> "low"
+        ThinkingEffort.MEDIUM -> "medium"
+        ThinkingEffort.HIGH -> "high"
+    }
+
     fun body(config: ApiProviderConfig, messages: List<ChatMessage>, maxTokens: Int, temperature: Float): JsonObject = buildJsonObject {
         require(maxTokens > 0 && config.selectedModel.isNotBlank()) { "请先选择模型并设置有效的输出 Token" }
         val system = messages.filter { it.role in listOf("system", "developer") }.joinToString("\n\n") { it.content }
         val turns = messages.filter { it.role in listOf("user", "assistant") }
+        val effort = config.thinkingEffort
         when (config.kind) {
             ProviderKind.OPENAI_COMPATIBLE -> {
                 put("model", config.selectedModel); put("stream", true)
@@ -78,18 +100,52 @@ object AiProtocol {
                     putJsonObject("stream_options") { put("include_usage", true) }
                 }
                 if (config.temperatureEnabled) put("temperature", temperature)
+                reasoningEffortWireValue(effort)?.let { put("reasoning_effort", it) }
             }
             ProviderKind.OPENAI_RESPONSES -> {
                 put("model", config.selectedModel); put("stream", true); put("store", false); put("max_output_tokens", maxTokens)
                 putJsonArray("input") { messages.forEach { add(buildJsonObject { put("role", it.role); put("content", it.content) }) } }
                 if (config.temperatureEnabled) put("temperature", temperature)
+                reasoningEffortWireValue(effort)?.let { effortStr ->
+                    putJsonObject("reasoning") { put("effort", effortStr) }
+                }
             }
             ProviderKind.ANTHROPIC -> {
-                put("model", config.selectedModel); put("stream", true); put("max_tokens", maxTokens)
+                put("model", config.selectedModel); put("stream", true)
+                val thinkingEnabled = effort == ThinkingEffort.LOW ||
+                    effort == ThinkingEffort.MEDIUM ||
+                    effort == ThinkingEffort.HIGH
+                val budget = if (thinkingEnabled) {
+                    (resolveThinkingBudget(effort, config.thinkingBudgetTokens, ProviderKind.ANTHROPIC) ?: 6144)
+                        .coerceAtLeast(1024)
+                } else {
+                    0
+                }
+                val effectiveMaxTokens = if (thinkingEnabled) {
+                    maxOf(maxTokens, budget + 1024)
+                } else {
+                    maxTokens
+                }
+                put("max_tokens", effectiveMaxTokens)
                 if (system.isNotBlank()) put("system", system)
                 val sanitized = sanitizeAnthropicTurns(turns)
                 putJsonArray("messages") { sanitized.forEach { add(buildJsonObject { put("role", it.role); put("content", it.content) }) } }
-                if (config.temperatureEnabled) put("temperature", temperature)
+                when {
+                    effort == ThinkingEffort.OFF -> {
+                        putJsonObject("thinking") { put("type", "disabled") }
+                        if (config.temperatureEnabled) put("temperature", temperature)
+                    }
+                    thinkingEnabled -> {
+                        // Anthropic 启用 extended thinking 时接口要求不得同时传 temperature
+                        putJsonObject("thinking") {
+                            put("type", "enabled")
+                            put("budget_tokens", budget)
+                        }
+                    }
+                    else -> {
+                        if (config.temperatureEnabled) put("temperature", temperature)
+                    }
+                }
             }
             ProviderKind.GOOGLE_GEMINI -> {
                 if (system.isNotBlank()) putJsonObject("systemInstruction") { putJsonArray("parts") { add(buildJsonObject { put("text", system) }) } }
@@ -97,7 +153,32 @@ object AiProtocol {
                     put("role", if (turn.role == "assistant") "model" else "user")
                     putJsonArray("parts") { add(buildJsonObject { put("text", turn.content) }) }
                 }) } }
-                putJsonObject("generationConfig") { put("maxOutputTokens", maxTokens); if (config.temperatureEnabled) put("temperature", temperature) }
+                putJsonObject("generationConfig") {
+                    put("maxOutputTokens", maxTokens)
+                    if (config.temperatureEnabled) put("temperature", temperature)
+                    if (effort != ThinkingEffort.DEFAULT) {
+                        putJsonObject("thinkingConfig") {
+                            when (effort) {
+                                ThinkingEffort.OFF -> put("thinkingBudget", 0)
+                                ThinkingEffort.LOW, ThinkingEffort.MEDIUM, ThinkingEffort.HIGH -> {
+                                    val custom = config.thinkingBudgetTokens?.takeIf { it > 0 }
+                                    val isGemini3 = config.selectedModel.lowercase().contains("gemini-3")
+                                    if (custom != null) {
+                                        put("thinkingBudget", custom)
+                                    } else if (isGemini3) {
+                                        put("thinkingLevel", effort.name)
+                                    } else {
+                                        put(
+                                            "thinkingBudget",
+                                            resolveThinkingBudget(effort, null, ProviderKind.GOOGLE_GEMINI) ?: 8192
+                                        )
+                                    }
+                                }
+                                ThinkingEffort.DEFAULT -> Unit
+                            }
+                        }
+                    }
+                }
             }
         }
     }

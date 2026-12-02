@@ -266,6 +266,9 @@ interface CreationMessageDao {
     @Query("SELECT * FROM creation_messages WHERE projectId = :projectId ORDER BY timestamp DESC LIMIT :limit")
     suspend fun getRecent(projectId: String, limit: Int): List<CreationMessageEntity>
 
+    @Query("SELECT * FROM creation_messages WHERE projectId = :projectId ORDER BY timestamp ASC")
+    suspend fun getAllByProject(projectId: String): List<CreationMessageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(message: CreationMessageEntity)
 

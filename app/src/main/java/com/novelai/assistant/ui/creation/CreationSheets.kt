@@ -39,12 +39,16 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -76,12 +80,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.novelai.assistant.data.db.BookEntity
+import com.novelai.assistant.data.db.CreationMode
 import com.novelai.assistant.data.db.CreationProjectEntity
 import com.novelai.assistant.data.db.CreationReferenceEntity
 import com.novelai.assistant.data.db.ReferenceRole
 import com.novelai.assistant.data.db.ReferenceSourceType
 import com.novelai.assistant.data.repository.BookExcerptScope
 import com.novelai.assistant.domain.ContinuationLengthMode
+import com.novelai.assistant.domain.CreationContextSnapshot
 import com.novelai.assistant.domain.OutlineBeatCodec
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.GlassCapsuleButton
@@ -1314,6 +1320,585 @@ internal fun CreationOutlineAndDraftSheet(
                                 modifier = Modifier.weight(1.1f)
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 创作上下文与长期记忆透明总览：
+ * 直观展示每次发给 AI 的「永久常驻设定」「参考资料」「早期共识记忆」与「近期原话滑窗」长度及占比，
+ * 并支持调整原话窗口大小与手动/AI 浓缩早期讨论，彻底解决聊多后忘设定的黑盒问题。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CreationContextInspectorSheet(
+    project: CreationProjectEntity?,
+    snapshot: CreationContextSnapshot,
+    modelLabel: String,
+    compressingMemory: Boolean,
+    onUpdateWindowLimit: (Int) -> Unit,
+    onUpdateSummary: (String) -> Unit,
+    onCompressNow: () -> Unit,
+    onOpenReferences: () -> Unit,
+    onOpenOutline: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val adaptive = LocalAdaptiveMetrics.current
+    val haptics = LocalHapticFeedback.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    val secondaryText = if (isDark) Color(0xFFB5B5C2) else MaterialTheme.colorScheme.onSurfaceVariant
+    val accentColor = MaterialTheme.colorScheme.primary
+    val doneMint = if (isDark) NovelColors.Mint else Color(0xFF007E77)
+
+    var editingSummary by remember { mutableStateOf(false) }
+    var summaryDraft by remember(project?.id, project?.conversationSummary) {
+        mutableStateOf(project?.conversationSummary.orEmpty())
+    }
+
+    AdaptiveGlassDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = adaptive.maxDialogSheetWidth,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = "创作上下文与长期记忆",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryText
+                    )
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                GlassCircleButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    size = 34.dp,
+                    state = null
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // 1. 本轮实际发送体量预估
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.08f),
+                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "下轮发给 AI 的上下文估算",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor
+                            )
+                            Text(
+                                text = "${"%,d".format(snapshot.estimatedTotalChars)} 字 · 约 ${"%,d".format(snapshot.estimatedTokens)} tokens",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = primaryText
+                            )
+                        }
+                        val limit = snapshot.modelContextLimit
+                        if (limit != null && limit > 0) {
+                            val ratio = (snapshot.estimatedTokens.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                color = if (ratio > 0.8f) MaterialTheme.colorScheme.error else accentColor,
+                                trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "当前模型容量上限 ${"%,d".format(limit)} tokens（已用约 ${(ratio * 100).toInt()}%）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = secondaryText
+                            )
+                        } else {
+                            Text(
+                                text = "当前模型未返回最大上下文上限，可到「设置 → 模型服务 → 重新识别」查看或按下方条数控制窗口。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = secondaryText
+                            )
+                        }
+                    }
+                }
+
+                // 2. 永久常驻层（绝不会因对话轮数变多而被忘掉）
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.78f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "① 永久常驻设定（每轮必带，永不遗忘）",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryText
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GlassFilterPill(
+                                label = if (snapshot.hasMasterOutline || snapshot.hasUpcomingPlan) {
+                                    "大纲/设定 ${snapshot.projectOverviewChars} 字"
+                                } else {
+                                    "尚无正式大纲 · 点击编写"
+                                },
+                                selected = snapshot.hasMasterOutline || snapshot.hasUpcomingPlan,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenOutline()
+                                }
+                            )
+                            GlassFilterPill(
+                                label = "资料 ${snapshot.referenceCount} 份 (${snapshot.referenceInjectedChars}字)",
+                                selected = snapshot.referenceCount > 0,
+                                onClick = {
+                                    onDismiss()
+                                    onOpenReferences()
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (snapshot.summaryChars > 0) {
+                                    "早期共识记忆（已常驻 ${snapshot.summaryChars} 字）"
+                                } else {
+                                    "早期共识记忆（尚未生成）"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = if (snapshot.summaryChars > 0) doneMint else secondaryText
+                            )
+                            TextButton(
+                                onClick = { editingSummary = !editingSummary },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text(if (editingSummary) "收起" else "查看/编辑", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        if (editingSummary) {
+                            OutlinedTextField(
+                                value = summaryDraft,
+                                onValueChange = { summaryDraft = it },
+                                label = { Text("早期讨论共识备忘（永久带入每轮对话）") },
+                                placeholder = { Text("记录关键主角设定、世界观硬规则、你否决的点…") },
+                                minLines = 3,
+                                maxLines = 7,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                            ) {
+                                if (summaryDraft.isNotBlank()) {
+                                    TextButton(onClick = {
+                                        summaryDraft = ""
+                                        onUpdateSummary("")
+                                    }) {
+                                        Text("清空", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                                GlassCapsuleButton(
+                                    text = "保存记忆",
+                                    onClick = {
+                                        onUpdateSummary(summaryDraft)
+                                        editingSummary = false
+                                    },
+                                    filled = true,
+                                    icon = Icons.Rounded.Check,
+                                    state = null
+                                )
+                            }
+                        } else if (project?.conversationSummary?.isNotBlank() == true) {
+                            Text(
+                                text = project.conversationSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = secondaryText,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = if (snapshot.hasOverflow) {
+                                    "已有 ${snapshot.overflowMessages} 条较早讨论滑出直传窗口，建议点击下方按钮立即浓缩为长期记忆。"
+                                } else {
+                                    "当对话超过 ${snapshot.windowLimit} 条时，系统会自动把更早讨论浓缩到此处防止遗忘。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (snapshot.hasNeedsCompression) MaterialTheme.colorScheme.error else secondaryText
+                            )
+                        }
+
+                        GlassCapsuleButton(
+                            text = if (compressingMemory) "正在浓缩早期讨论…" else "立即浓缩早期讨论为长期记忆",
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCompressNow()
+                            },
+                            filled = snapshot.hasNeedsCompression,
+                            enabled = !compressingMemory && snapshot.totalMessages > 0,
+                            icon = Icons.Rounded.AutoAwesome,
+                            state = null,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // 3. 近期原话滑动窗口调节
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.78f),
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "② 近期原话滑动窗口（当前保留 ${snapshot.includedRecentMessages}/${snapshot.totalMessages} 条）",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryText
+                        )
+                        Text(
+                            text = if (snapshot.overflowMessages > 0) {
+                                "发给 AI 时直传最近 ${snapshot.windowLimit} 条原话；更早的 ${snapshot.overflowMessages} 条改由上方「早期共识记忆」承接。"
+                            } else {
+                                "当前全部 ${snapshot.totalMessages} 条对话都在直传窗口内（上限 ${snapshot.windowLimit} 条），一字未丢。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryText
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                12 to "12 条 (6轮)",
+                                20 to "20 条 (10轮)",
+                                32 to "32 条 (16轮)",
+                                50 to "50 条 (25轮)"
+                            ).forEach { (limitVal, label) ->
+                                GlassFilterPill(
+                                    label = label,
+                                    selected = snapshot.windowLimit == limitVal,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onUpdateWindowLimit(limitVal)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = "提示：每 1 轮“你发一句 + AI 回一句”等于 2 条消息。重要设定建议及时点击「采纳/定稿大纲」或「浓缩记忆」，无论聊多少轮都不会丢。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = secondaryText
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 手机端「创作工作台」整合抽屉：
+ * 收纳 3 种创作模式切换、4 步进度向导、项目管理、参考资料与大纲正文入口，解放主聊天区屏幕空间。
+ */
+@Composable
+internal fun CreationWorkbenchHubSheet(
+    project: CreationProjectEntity?,
+    activeMode: CreationMode,
+    enabledRefCount: Int,
+    beatsCount: Int,
+    hasMessages: Boolean,
+    discussionGenerating: Boolean,
+    chapterGenerating: Boolean,
+    publishingBook: Boolean,
+    onSelectMode: (CreationMode) -> Unit,
+    onOpenProjectList: () -> Unit,
+    onRenameProject: () -> Unit,
+    onCreateNewProject: () -> Unit,
+    onOpenReferences: () -> Unit,
+    onOpenOutlineTab: (Int) -> Unit,
+    onSynthesizeOutline: () -> Unit,
+    onPublishAndOpenContinuation: () -> Unit,
+    onClearMessages: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val adaptive = LocalAdaptiveMetrics.current
+    val haptics = LocalHapticFeedback.current
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
+    val secondaryText = if (isDark) Color(0xFFB5B5C2) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    AdaptiveGlassDialog(
+        onDismissRequest = onDismiss,
+        maxWidth = adaptive.maxDialogSheetWidth,
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = project?.title?.takeIf { it.isNotBlank() } ?: "未命名创作项目",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "创作模式 · 流程进度 · 项目与资产",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = secondaryText
+                    )
+                }
+                GlassCircleButton(
+                    icon = Icons.Rounded.Close,
+                    contentDescription = "关闭",
+                    onClick = onDismiss,
+                    size = 34.dp,
+                    state = null
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "当前创作模式",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = secondaryText
+                    )
+                    SegmentedControl(
+                        options = CreationMode.entries,
+                        selected = activeMode,
+                        labelOf = { mode ->
+                            when (mode) {
+                                CreationMode.CO_CREATE -> "共创讨论"
+                                CreationMode.AI_PROPOSAL -> "AI 提案"
+                                CreationMode.FREE_THEME -> "主题直写"
+                            }
+                        },
+                        onSelect = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMode(it)
+                            onDismiss()
+                        }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "4 步创作进度",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = secondaryText
+                    )
+                    CreationWizardStepper(
+                        project = project,
+                        hasMessages = hasMessages,
+                        enabledRefCount = enabledRefCount,
+                        activeMode = activeMode,
+                        isBusy = discussionGenerating || chapterGenerating || publishingBook,
+                        hazeState = null,
+                        onStepIdeationClick = {
+                            onDismiss()
+                            onOpenReferences()
+                        },
+                        onStepOutlineClick = {
+                            val hasOutline = project?.masterOutline?.isNotBlank() == true ||
+                                project?.upcomingPlan?.isNotBlank() == true
+                            onDismiss()
+                            if (!hasOutline && activeMode == CreationMode.CO_CREATE && hasMessages && !discussionGenerating) {
+                                onSynthesizeOutline()
+                            } else {
+                                onOpenOutlineTab(0)
+                            }
+                        },
+                        onStepFirstChapterClick = {
+                            onDismiss()
+                            onOpenOutlineTab(1)
+                        },
+                        onStepPublishClick = {
+                            val hasDraft = project?.firstChapterDraft?.isNotBlank() == true
+                            onDismiss()
+                            if (hasDraft && !publishingBook && !chapterGenerating) {
+                                onPublishAndOpenContinuation()
+                            } else {
+                                onOpenOutlineTab(1)
+                            }
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "参考资料 ($enabledRefCount)",
+                        onClick = {
+                            onDismiss()
+                            onOpenReferences()
+                        },
+                        filled = false,
+                        icon = Icons.Rounded.Description,
+                        state = null,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = if (project?.firstChapterDraft?.isNotBlank() == true) {
+                            "大纲·正文"
+                        } else {
+                            "大纲 ($beatsCount)"
+                        },
+                        onClick = {
+                            onDismiss()
+                            onOpenOutlineTab(if (project?.firstChapterDraft?.isNotBlank() == true) 1 else 0)
+                        },
+                        filled = true,
+                        icon = Icons.Rounded.EditNote,
+                        state = null,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassCapsuleButton(
+                        text = "切换项目",
+                        onClick = {
+                            onDismiss()
+                            onOpenProjectList()
+                        },
+                        filled = false,
+                        icon = Icons.Rounded.FolderOpen,
+                        state = null,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassCapsuleButton(
+                        text = "改名",
+                        onClick = {
+                            onDismiss()
+                            onRenameProject()
+                        },
+                        filled = false,
+                        icon = Icons.Rounded.Edit,
+                        state = null,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                    GlassCapsuleButton(
+                        text = "新建",
+                        onClick = {
+                            onDismiss()
+                            onCreateNewProject()
+                        },
+                        filled = false,
+                        icon = Icons.Rounded.Add,
+                        state = null,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+
+                if (hasMessages && activeMode != CreationMode.FREE_THEME) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onClearMessages()
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(
+                            Icons.Rounded.DeleteOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("清空当前对话消息", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }

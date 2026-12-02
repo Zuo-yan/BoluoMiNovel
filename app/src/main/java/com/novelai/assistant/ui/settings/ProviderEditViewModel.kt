@@ -22,6 +22,7 @@ data class ProviderEditState(
     val loadingModels: Boolean = false, val loadingCapability: Boolean = false,
     val modelsRequest: Int = 0,
     val maxTokensDraft: String = "4096",
+    val thinkingBudgetDraft: String = "",
     val headerDraft: String = "{}",
     val headerError: String? = null,
     val loadToken: Int = 0,
@@ -65,6 +66,7 @@ class ProviderEditViewModel @Inject constructor(
                 isNew = false,
                 config = config,
                 maxTokensDraft = config.maxTokens.toString(),
+                thinkingBudgetDraft = config.thinkingBudgetTokens?.takeIf { it > 0 }?.toString().orEmpty(),
                 headerDraft = ProviderEditState.formatHeadersJson(config.customHeaders),
                 loadToken = loadCounter
             )
@@ -89,6 +91,32 @@ class ProviderEditViewModel @Inject constructor(
     fun setAuto(value: Boolean) {
         update { it.copy(autoMaxTokens = value) }
         if (value) detectCapability(immediate = true)
+    }
+
+    fun setThinkingEffort(effort: ThinkingEffort) {
+        val clearBudget = effort == ThinkingEffort.DEFAULT || effort == ThinkingEffort.OFF
+        _state.update { cur ->
+            cur.copy(
+                thinkingBudgetDraft = if (clearBudget) "" else cur.thinkingBudgetDraft,
+                config = cur.config.copy(
+                    thinkingEffort = effort,
+                    thinkingBudgetTokens = if (clearBudget) null else cur.config.thinkingBudgetTokens
+                ),
+                error = null
+            )
+        }
+    }
+
+    fun setThinkingBudget(text: String) {
+        val draft = text.filter(Char::isDigit).take(6)
+        val parsed = draft.toIntOrNull()?.takeIf { it > 0 }
+        _state.update { cur ->
+            cur.copy(
+                thinkingBudgetDraft = draft,
+                config = cur.config.copy(thinkingBudgetTokens = parsed),
+                error = null
+            )
+        }
     }
 
     fun updateCustomHeadersJson(raw: String) {

@@ -68,7 +68,7 @@ class Converters {
         CloudBookIdentityRow::class,
         CloudStateRow::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -275,6 +275,17 @@ val SF_MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_creation_references_projectId_createdAt` ON `creation_references` (`projectId`, `createdAt`)"
+        )
+    }
+}
+
+val CREATION_MEMORY_MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL(
+            "ALTER TABLE creation_projects ADD COLUMN conversationSummary TEXT NOT NULL DEFAULT ''"
+        )
+        db.execSQL(
+            "ALTER TABLE creation_projects ADD COLUMN contextWindowMessages INTEGER NOT NULL DEFAULT 20"
         )
     }
 }

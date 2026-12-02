@@ -23,6 +23,7 @@ import com.novelai.assistant.data.repository.TaskScene
 import com.novelai.assistant.data.repository.UsageRepository
 import com.novelai.assistant.domain.ContinuationLengthMode
 import com.novelai.assistant.domain.CreationCodec
+import com.novelai.assistant.domain.CreationContextSnapshot
 import com.novelai.assistant.domain.CreationPromptBuilder
 import com.novelai.assistant.domain.OutlineBeatCodec
 import com.novelai.assistant.domain.StoryProposal
@@ -128,6 +129,34 @@ class CreationViewModel @Inject constructor(
     private val _publishingBook = MutableStateFlow(false)
     val publishingBook: StateFlow<Boolean> = _publishingBook.asStateFlow()
 
+    private val _compressingMemory = MutableStateFlow(false)
+    val compressingMemory: StateFlow<Boolean> = _compressingMemory.asStateFlow()
+
+    private val activeOutlineContextLimit: StateFlow<Int?> = combine(
+        aiConfigRepository.providers,
+        aiConfigRepository.outlineRoute,
+        aiConfigRepository.continuationRoute
+    ) { _, _, _ ->
+        val resolved = resolveChatProvider(TaskScene.OUTLINE, TaskScene.CONTINUATION, TaskScene.COMPANION)
+        resolved?.first?.let { provider ->
+            provider.capability?.takeIf { it.matches(provider) }?.context
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val contextSnapshot: StateFlow<CreationContextSnapshot> = combine(
+        currentProject,
+        references,
+        messages,
+        activeOutlineContextLimit
+    ) { project, refs, msgs, ctxLimit ->
+        CreationPromptBuilder.inspectContext(
+            project = project,
+            references = refs,
+            allMessages = msgs,
+            modelContextLimit = ctxLimit
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CreationContextSnapshot())
+
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
@@ -137,6 +166,7 @@ class CreationViewModel @Inject constructor(
     private var discussionJob: Job? = null
     private var chapterJob: Job? = null
     private var pipelineJob: Job? = null
+    private var memoryJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -239,6 +269,83 @@ class CreationViewModel @Inject constructor(
         viewModelScope.launch {
             val project = ensureActiveProject()
             creationRepository.updateProject(project.copy(lengthModeId = lengthMode.id))
+        }
+    }
+
+    fun updateContextWindowMessages(limit: Int) {
+        viewModelScope.launch {
+            val project = ensureActiveProject()
+            val updated = creationRepository.updateContextWindowMessages(project.id, limit)
+            if (updated != null) {
+                _statusMessage.value = "近期直传对话窗口已调为 ${updated.contextWindowMessages} 条"
+            }
+        }
+    }
+
+    fun updateConversationSummaryManual(summary: String) {
+        viewModelScope.launch {
+            val project = ensureActiveProject()
+            creationRepository.updateConversationSummary(project.id, summary)
+            _statusMessage.value = if (summary.isBlank()) "已清空早期共识记忆" else "已更新早期共识记忆"
+        }
+    }
+
+    /**
+     * 将超出当前近期对话窗口的较早聊天记录，自动浓缩写入 project.conversationSummary，
+     * 避免聊到几十轮后前文核心决定滑出窗口被遗忘。
+     */
+    fun compressEarlierHistoryNow(silent: Boolean = false) {
+        val projectId = _selectedProjectId.value
+        if (projectId.isBlank() || _compressingMemory.value) return
+        val active = resolveChatProvider(TaskScene.COMPANION, TaskScene.OUTLINE, TaskScene.CONTINUATION)
+        if (active == null) {
+            if (!silent) _error.value = "尚未配置可用的 AI 模型，无法浓缩记忆"
+            return
+        }
+        memoryJob?.cancel()
+        memoryJob = viewModelScope.launch {
+            _compressingMemory.value = true
+            try {
+                val project = creationRepository.getProject(projectId) ?: return@launch
+                val allMsgs = creationRepository.getAllMessages(projectId)
+                val limit = project.contextWindowMessages.coerceIn(8, 60)
+                val overflowCount = (allMsgs.size - limit).coerceAtLeast(0)
+                val overflow = if (overflowCount > 0) {
+                    allMsgs.take(overflowCount)
+                } else {
+                    allMsgs
+                }
+                if (overflow.isEmpty()) {
+                    if (!silent) _statusMessage.value = "当前暂无可浓缩的对话记录"
+                    return@launch
+                }
+                val promptMsgs = CreationPromptBuilder.compressHistoryMessages(
+                    project = project,
+                    existingSummary = project.conversationSummary,
+                    overflowMessages = overflow
+                )
+                val (reply, _) = streamModelReply(
+                    active = active,
+                    messages = promptMsgs,
+                    minMaxTokens = 1024,
+                    onDelta = {}
+                )
+                val cleaned = reply.trim()
+                if (cleaned.isNotBlank()) {
+                    creationRepository.updateConversationSummary(project.id, cleaned)
+                    if (!silent) {
+                        _statusMessage.value = "已浓缩 ${overflow.size} 条早期讨论到长期共识记忆"
+                    }
+                } else if (!silent) {
+                    _error.value = "浓缩记忆未返回内容，请重试"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!silent) _error.value = "浓缩早期记忆失败：${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                _compressingMemory.value = false
+            }
         }
     }
 
@@ -836,7 +943,8 @@ class CreationViewModel @Inject constructor(
                     }
                 }
 
-                val history = creationRepository.recentMessages(project.id, 14)
+                val windowLimit = project.contextWindowMessages.coerceIn(8, 60)
+                val history = creationRepository.recentMessages(project.id, windowLimit)
                     .filter { it.role == "user" || it.role == "assistant" }
                     .map { ChatMessage(it.role, it.content) }
 
@@ -909,6 +1017,11 @@ class CreationViewModel @Inject constructor(
                         if (CreationRepository.isDefaultProjectTitle(latest.title)) {
                             creationRepository.updateTitle(latest.id, parsed.proposedTitle)
                         }
+                    }
+                    // 当总消息数明显超出短期直传窗口时，后台静默刷新早期共识记忆防遗忘
+                    val totalAfterSave = creationRepository.getAllMessages(project.id).size
+                    if (totalAfterSave >= windowLimit + 4 && !_compressingMemory.value) {
+                        compressEarlierHistoryNow(silent = true)
                     }
                 } else if (_error.value == null) {
                     _error.value = "AI 未返回有效内容，请重试"

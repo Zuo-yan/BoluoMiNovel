@@ -1,6 +1,7 @@
 package com.novelai.assistant.data.repository
 
 import com.novelai.assistant.data.network.ProviderKind
+import com.novelai.assistant.data.network.ThinkingEffort
 import com.novelai.assistant.data.security.SecureStorage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,7 +31,9 @@ data class ApiProviderConfig(
     val chatTokenField: String = "auto",
     val presetId: String = "",
     val platformId: String = "",
-    val capability: com.novelai.assistant.data.network.ModelCapability? = null
+    val capability: com.novelai.assistant.data.network.ModelCapability? = null,
+    val thinkingEffort: ThinkingEffort = ThinkingEffort.DEFAULT,
+    val thinkingBudgetTokens: Int? = null
 )
 
 /** 任务分流：某场景使用哪个提供商的哪个模型 */

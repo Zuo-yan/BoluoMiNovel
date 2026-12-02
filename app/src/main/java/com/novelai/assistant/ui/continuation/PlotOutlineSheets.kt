@@ -90,6 +90,7 @@ import com.novelai.assistant.data.db.BookOutlineEntity
 import com.novelai.assistant.data.db.ChapterEntity
 import com.novelai.assistant.data.db.OutlineDiscussionEntity
 import com.novelai.assistant.domain.OutlineBeat
+import com.novelai.assistant.domain.composeMultiSelectDirectionReply
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
@@ -1280,6 +1281,7 @@ internal fun PlotDiscussionDialog(
     )
 
     var input by remember { mutableStateOf("") }
+    var selectedDirections by remember { mutableStateOf<List<String>>(emptyList()) }
     var confirmClear by remember { mutableStateOf(false) }
     var showAnchorPicker by remember { mutableStateOf(false) }
     var adoptedMessageIds by remember { mutableStateOf(setOf<String>()) }
@@ -1291,6 +1293,9 @@ internal fun PlotDiscussionDialog(
         if (count > 0) {
             listState.animateScrollToItem((count - 1).coerceAtLeast(0))
         }
+    }
+    LaunchedEffect(messages.lastOrNull()?.id) {
+        selectedDirections = emptyList()
     }
 
     Dialog(
@@ -1533,6 +1538,7 @@ internal fun PlotDiscussionDialog(
                                 AssistantPlotMessageCard(
                                     message = msg,
                                     quickOptions = quickOptions,
+                                    selectedDirections = selectedDirections,
                                     isLatestAssistant = isLatestAssistant,
                                     generating = generating,
                                     isAdopted = msg.id in adoptedMessageIds,
@@ -1540,12 +1546,16 @@ internal fun PlotDiscussionDialog(
                                     isDark = isDark,
                                     bodyTextColor = bodyTextColor,
                                     secondaryTextColor = secondaryTextColor,
-                                    onSelectDirection = { option ->
+                                    onToggleDirection = { option ->
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSendMessage("我倾向这个方向：$option")
+                                        selectedDirections = if (option in selectedDirections) {
+                                            selectedDirections - option
+                                        } else {
+                                            selectedDirections + option
+                                        }
                                     },
                                     onCustomDirection = {
-                                        if (input.isBlank()) input = "我对这几个选项都不太满意，我自己的方向是："
+                                        if (input.isBlank()) input = "我的想法是："
                                         runCatching { focusRequester.requestFocus() }
                                     },
                                     onAdoptOutline = { master, upcoming, appendBeats ->
@@ -1636,7 +1646,39 @@ internal fun PlotDiscussionDialog(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
+                    if (selectedDirections.isNotEmpty() && !generating) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "已勾选 ${selectedDirections.size} 项走向/回答（可再输入补充后一并发送）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                            TextButton(
+                                onClick = { selectedDirections = emptyList() },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("清空", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
                     // 底部输入栏
+                    val canSendCombined = input.isNotBlank() || selectedDirections.isNotEmpty()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1648,7 +1690,13 @@ internal fun PlotDiscussionDialog(
                             value = input,
                             onValueChange = { input = it },
                             placeholder = {
-                                Text("回答 AI 提问，或直接提出你想要的剧情方向…")
+                                Text(
+                                    if (selectedDirections.isNotEmpty()) {
+                                        "可追加补充想法（也可直接点击发送已选 ${selectedDirections.size} 项）…"
+                                    } else {
+                                        "回答 AI 提问，或直接提出你想要的剧情方向…"
+                                    }
+                                )
                             },
                             shape = RoundedCornerShape(18.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -1667,14 +1715,15 @@ internal fun PlotDiscussionDialog(
                             onClick = {
                                 if (generating) {
                                     onStopGenerating()
-                                } else if (input.isNotBlank()) {
-                                    val text = input
+                                } else if (canSendCombined) {
+                                    val combined = composeMultiSelectDirectionReply(selectedDirections, input)
                                     input = ""
-                                    onSendMessage(text)
+                                    selectedDirections = emptyList()
+                                    if (combined.isNotBlank()) onSendMessage(combined)
                                 }
                             },
                             size = 46.dp,
-                            tint = if (generating || input.isNotBlank()) {
+                            tint = if (generating || canSendCombined) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 secondaryTextColor
@@ -1805,6 +1854,7 @@ private fun PlotDiscussionEmptyGuide(
 private fun AssistantPlotMessageCard(
     message: OutlineDiscussionEntity,
     quickOptions: List<String>,
+    selectedDirections: List<String>,
     isLatestAssistant: Boolean,
     generating: Boolean,
     isAdopted: Boolean,
@@ -1812,7 +1862,7 @@ private fun AssistantPlotMessageCard(
     isDark: Boolean,
     bodyTextColor: Color,
     secondaryTextColor: Color,
-    onSelectDirection: (String) -> Unit,
+    onToggleDirection: (String) -> Unit,
     onCustomDirection: () -> Unit,
     onAdoptOutline: (master: String?, upcoming: String?, appendBeats: Boolean) -> Unit
 ) {
@@ -1961,31 +2011,54 @@ private fun AssistantPlotMessageCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 if (quickOptions.isNotEmpty()) {
                     Text(
-                        text = "点选倾向的走向（或自行输入修正）：",
+                        text = "勾选多项组合回复（也可在下方输入补充后一并发送）：",
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryTextColor
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         quickOptions.forEach { option ->
+                            val picked = option in selectedDirections
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.10f),
-                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                                color = MaterialTheme.colorScheme.primary.copy(
+                                    alpha = when {
+                                        picked -> if (isDark) 0.28f else 0.16f
+                                        else -> if (isDark) 0.14f else 0.08f
+                                    }
+                                ),
+                                border = BorderStroke(
+                                    width = if (picked) 1.dp else 0.6.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (picked) 0.72f else 0.24f
+                                    )
+                                ),
                                 enabled = !generating,
-                                onClick = { onSelectDirection(option) },
+                                onClick = { onToggleDirection(option) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = buildMarkdownInlineAnnotatedString(
-                                        text = option,
-                                        accentColor = MaterialTheme.colorScheme.primary,
-                                        codeBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
-                                        codeTextColor = bodyTextColor
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = bodyTextColor,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = if (picked) "已勾选" else "未勾选",
+                                        tint = if (picked) MaterialTheme.colorScheme.primary else secondaryTextColor.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = buildMarkdownInlineAnnotatedString(
+                                            text = option,
+                                            accentColor = MaterialTheme.colorScheme.primary,
+                                            codeBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                                            codeTextColor = bodyTextColor
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = bodyTextColor,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

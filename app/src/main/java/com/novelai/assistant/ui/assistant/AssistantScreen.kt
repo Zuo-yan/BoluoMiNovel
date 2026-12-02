@@ -351,42 +351,38 @@ fun AssistantScreen(
                 }
             }
         } else {
-            // 手机紧凑单栏布局
+            // 手机紧凑单栏布局：取消占屏 LargeTitleHeader，改为极简单行顶栏为对话区留足垂直空间
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .imePadding()
             ) {
-                LargeTitleHeader(
-                    title = "AI 助手",
-                    subtitle = if (activeTab == AssistantTopTab.COMPANION) {
-                        "伴读 · 划线即问 · 全书回忆"
-                    } else {
-                        "从零创作 · 讨论大纲 · 自由开书"
-                    },
-                    actions = {
-                        if (activeTab == AssistantTopTab.COMPANION && chatRecords.isNotEmpty()) {
-                            IconButton(onClick = { confirmClearChat = true }) {
-                                Icon(
-                                    Icons.Rounded.DeleteOutline,
-                                    contentDescription = "清空聊天记录",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                )
-
-                SegmentedControl(
-                    options = AssistantTopTab.entries,
-                    selected = activeTab,
-                    labelOf = { it.label },
-                    onSelect = { activeTab = it },
+                Row(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(horizontal = adaptive.horizontalPadding)
-                        .padding(bottom = 8.dp)
-                )
+                        .padding(top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SegmentedControl(
+                        options = AssistantTopTab.entries,
+                        selected = activeTab,
+                        labelOf = { it.label },
+                        onSelect = { activeTab = it },
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (activeTab == AssistantTopTab.COMPANION && chatRecords.isNotEmpty()) {
+                        GlassCircleButton(
+                            icon = Icons.Rounded.DeleteOutline,
+                            contentDescription = "清空聊天记录",
+                            onClick = { confirmClearChat = true },
+                            size = 38.dp,
+                            state = resolvedHazeState
+                        )
+                    }
+                }
 
                 if (activeTab == AssistantTopTab.COMPANION) {
                     LazyRow(

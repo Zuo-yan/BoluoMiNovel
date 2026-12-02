@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,11 +79,13 @@ import com.novelai.assistant.data.network.ProviderKind
 import com.novelai.assistant.data.network.ProviderPlatform
 import com.novelai.assistant.data.network.ProviderPreset
 import com.novelai.assistant.data.network.ProviderPresets
+import com.novelai.assistant.data.network.ThinkingEffort
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.AdaptiveGlassSheet
 import com.novelai.assistant.ui.components.GlassCapsuleButton
 import com.novelai.assistant.ui.components.GlassCircleButton
+import com.novelai.assistant.ui.components.GlassFilterPill
 import com.novelai.assistant.ui.components.GlassGradientBar
 import com.novelai.assistant.ui.components.GlassGradientDirection
 import com.novelai.assistant.ui.components.GlassSceneType
@@ -90,6 +94,7 @@ import com.novelai.assistant.ui.components.GlassSectionCard
 import com.novelai.assistant.ui.components.GlassWidgetSize
 import com.novelai.assistant.ui.components.LiquidGlassBox
 import com.novelai.assistant.ui.components.LocalAdaptiveMetrics
+import com.novelai.assistant.ui.components.SegmentedControl
 import com.novelai.assistant.ui.components.SensitiveScreen
 import com.novelai.assistant.ui.theme.NovelColors
 import java.text.DateFormat
@@ -194,6 +199,7 @@ fun ProviderEditScreen(
 /**
  * 可复用的 BYOK 提供商配置编辑表单（同时驱动独立路由页与平板 Settings List-Detail 右侧详情面板）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProviderEditContent(
     providerId: String,
@@ -459,6 +465,91 @@ fun ProviderEditContent(
                         supportingText = { Text("直接修改会切换为手动；上限不代表必定生成这么多正文。") },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "思考长度 / 推理强度",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        SegmentedControl(
+                            options = ThinkingEffort.entries,
+                            selected = config.thinkingEffort,
+                            labelOf = { it.shortLabel },
+                            onSelect = { effort ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.setThinkingEffort(effort)
+                            }
+                        )
+                        val effortEffectNote = buildString {
+                            append(config.thinkingEffort.subtitle)
+                            if (config.thinkingEffort != ThinkingEffort.DEFAULT) {
+                                when (config.kind) {
+                                    ProviderKind.OPENAI_COMPATIBLE -> append("（将携带 reasoning_effort）")
+                                    ProviderKind.OPENAI_RESPONSES -> append("（将携带 reasoning.effort）")
+                                    ProviderKind.ANTHROPIC -> if (config.thinkingEffort != ThinkingEffort.OFF) {
+                                        append("（启用 thinking 时将自动忽略 Temperature 并保证 max_tokens > 思考预算）")
+                                    } else {
+                                        append("（将发送 thinking.type = disabled）")
+                                    }
+                                    ProviderKind.GOOGLE_GEMINI -> append("（将写入 generationConfig.thinkingConfig）")
+                                }
+                            }
+                        }
+                        Text(
+                            text = effortEffectNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        val showCustomBudget = (config.kind == ProviderKind.ANTHROPIC || config.kind == ProviderKind.GOOGLE_GEMINI) &&
+                            config.thinkingEffort in listOf(
+                                ThinkingEffort.LOW,
+                                ThinkingEffort.MEDIUM,
+                                ThinkingEffort.HIGH
+                            )
+                        if (showCustomBudget) {
+                            OutlinedTextField(
+                                value = state.thinkingBudgetDraft,
+                                onValueChange = { viewModel.setThinkingBudget(it) },
+                                label = { Text("自定义思考预算 Token（可选）") },
+                                placeholder = { Text("留空按「${config.thinkingEffort.shortLabel}」档自动匹配") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                trailingIcon = if (state.thinkingBudgetDraft.isNotBlank()) {
+                                    {
+                                        IconButton(onClick = { viewModel.setThinkingBudget("") }) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "清除思考预算",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                } else null,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(2048, 4096, 8192, 16384).forEach { presetBudget ->
+                                    GlassFilterPill(
+                                        label = "$presetBudget",
+                                        selected = state.thinkingBudgetDraft == presetBudget.toString(),
+                                        onClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setThinkingBudget(
+                                                if (state.thinkingBudgetDraft == presetBudget.toString()) "" else presetBudget.toString()
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     val cap = config.capability?.takeIf { it.matches(config) }
                     Surface(

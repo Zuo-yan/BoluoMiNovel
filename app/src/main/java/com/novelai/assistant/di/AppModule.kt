@@ -8,6 +8,7 @@ import androidx.room.Room
 import com.novelai.assistant.data.cloud.CLOUD_MIGRATION_7_8
 import com.novelai.assistant.data.db.BookDao
 import com.novelai.assistant.data.db.BookmarkDao
+import com.novelai.assistant.data.db.CREATION_MEMORY_MIGRATION_8_9
 import com.novelai.assistant.data.db.CategoryDao
 import com.novelai.assistant.data.db.ChapterDao
 import com.novelai.assistant.data.db.ChapterSummaryDao
@@ -78,7 +79,8 @@ object AppModule {
                 SF_MIGRATION_4_5,
                 SF_MIGRATION_5_6,
                 SF_MIGRATION_6_7,
-                CLOUD_MIGRATION_7_8
+                CLOUD_MIGRATION_7_8,
+                CREATION_MEMORY_MIGRATION_8_9
             )
             .build()
 

@@ -3,6 +3,7 @@ package com.novelai.assistant.ui.creation
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,14 +41,18 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -88,6 +93,7 @@ import com.novelai.assistant.data.repository.CreationRepository
 import com.novelai.assistant.domain.ContinuationLengthMode
 import com.novelai.assistant.domain.OutlineBeatCodec
 import com.novelai.assistant.domain.StoryProposal
+import com.novelai.assistant.domain.composeMultiSelectDirectionReply
 import com.novelai.assistant.ui.assistant.GlassChatInputCapsule
 import com.novelai.assistant.ui.components.AdaptiveGlassDialog
 import com.novelai.assistant.ui.components.GlassCapsuleButton
@@ -139,9 +145,13 @@ fun CreationSidebarPane(
     val chapterGenerating by viewModel.chapterGenerating.collectAsStateWithLifecycle()
     val chapterStreamingText by viewModel.chapterStreamingText.collectAsStateWithLifecycle()
     val publishingBook by viewModel.publishingBook.collectAsStateWithLifecycle()
+    val activeOutlineModelLabel by viewModel.activeOutlineModelLabel.collectAsStateWithLifecycle()
+    val contextSnapshot by viewModel.contextSnapshot.collectAsStateWithLifecycle()
+    val compressingMemory by viewModel.compressingMemory.collectAsStateWithLifecycle()
 
     var showReferenceSheet by remember { mutableStateOf(false) }
     var showOutlineDraftSheet by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
     var outlineSheetInitialTab by remember { mutableIntStateOf(0) }
     var pendingUploadRole by remember { mutableStateOf(ReferenceRole.PLOT_MATERIAL) }
     var renamingProject by remember { mutableStateOf<CreationProjectEntity?>(null) }
@@ -234,6 +244,14 @@ fun CreationSidebarPane(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                GlassCapsuleButton(
+                    text = "上下文与记忆 (${contextSnapshot.includedRecentMessages}/${contextSnapshot.totalMessages})",
+                    onClick = { showContextSheet = true },
+                    filled = false,
+                    icon = Icons.Rounded.History,
+                    state = hazeState,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -414,6 +432,24 @@ fun CreationSidebarPane(
             onDismiss = { showOutlineDraftSheet = false }
         )
     }
+
+    if (showContextSheet) {
+        CreationContextInspectorSheet(
+            project = currentProject,
+            snapshot = contextSnapshot,
+            modelLabel = activeOutlineModelLabel,
+            compressingMemory = compressingMemory,
+            onUpdateWindowLimit = { viewModel.updateContextWindowMessages(it) },
+            onUpdateSummary = { viewModel.updateConversationSummaryManual(it) },
+            onCompressNow = { viewModel.compressEarlierHistoryNow(silent = false) },
+            onOpenReferences = { showReferenceSheet = true },
+            onOpenOutline = {
+                outlineSheetInitialTab = 0
+                showOutlineDraftSheet = true
+            },
+            onDismiss = { showContextSheet = false }
+        )
+    }
 }
 
 /**
@@ -446,6 +482,8 @@ fun CreationStudioPane(
     val publishingBook by viewModel.publishingBook.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val contextSnapshot by viewModel.contextSnapshot.collectAsStateWithLifecycle()
+    val compressingMemory by viewModel.compressingMemory.collectAsStateWithLifecycle()
 
     val haptics = LocalHapticFeedback.current
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -454,10 +492,14 @@ fun CreationStudioPane(
     val accentColor = MaterialTheme.colorScheme.primary
 
     var input by remember { mutableStateOf("") }
+    var selectedDirections by remember { mutableStateOf<List<String>>(emptyList()) }
     var showProjectSheet by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showReferenceSheet by remember { mutableStateOf(false) }
     var showOutlineDraftSheet by remember { mutableStateOf(false) }
+    var showContextSheet by remember { mutableStateOf(false) }
+    var showWorkbenchHubSheet by remember { mutableStateOf(false) }
+    var showQuickActionsDrawer by remember { mutableStateOf(false) }
     var outlineSheetInitialTab by remember { mutableIntStateOf(0) }
     var confirmClearMessages by remember { mutableStateOf(false) }
     var pendingUploadRole by remember { mutableStateOf(ReferenceRole.PLOT_MATERIAL) }
@@ -467,6 +509,10 @@ fun CreationStudioPane(
     val enabledRefs = references.filter { it.enabled }
     val beatsCount = remember(currentProject?.upcomingPlan) {
         OutlineBeatCodec.parseBeats(currentProject?.upcomingPlan.orEmpty()).size
+    }
+
+    LaunchedEffect(currentProject?.id, messages.lastOrNull()?.id) {
+        selectedDirections = emptyList()
     }
 
     val fileLauncher = rememberLauncherForActivityResult(
@@ -483,27 +529,42 @@ fun CreationStudioPane(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // 顶部项目信息与工具条
+        // 顶部项目信息与工具条：手机单栏极简压缩为 1 行（项目 + 上下文记忆微胶囊 + 工作台抽屉），平板保留完整控制
         val headerPad = if (twoPane) 0.dp else horizontalPadding
+        val projectTitleDisplay = currentProject?.title?.ifBlank {
+            currentProject?.themePrompt?.take(16)?.ifBlank { "未命名创作项目" }
+        } ?: "未命名创作项目"
+        val compactStageNum = when {
+            !currentProject?.linkedBookId.isNullOrBlank() || currentProject?.firstChapterDraft?.isNotBlank() == true -> 4
+            currentProject?.masterOutline?.isNotBlank() == true || currentProject?.upcomingPlan?.isNotBlank() == true -> 3
+            enabledRefs.isNotEmpty() || messages.isNotEmpty() || currentProject?.themePrompt?.isNotBlank() == true -> 2
+            else -> 1
+        }
+        val modeShortLabel = when (activeMode) {
+            CreationMode.CO_CREATE -> "共创"
+            CreationMode.AI_PROPOSAL -> "提案"
+            CreationMode.FREE_THEME -> "直写"
+        }
+
         LiquidGlassBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = headerPad)
-                .padding(bottom = 8.dp),
+                .padding(bottom = 6.dp),
             state = hazeState,
-            cornerRadius = 20.dp,
+            cornerRadius = if (twoPane) 20.dp else 16.dp,
             widgetSize = GlassWidgetSize.SMALL,
             sceneType = GlassSceneType.GENERAL,
             interactive = false,
             skipRenderLayer = true,
-            shadowElevation = 4.dp
+            shadowElevation = if (twoPane) 4.dp else 2.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = if (twoPane) 12.dp else 10.dp, vertical = if (twoPane) 8.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -512,19 +573,17 @@ fun CreationStudioPane(
                         .clickable { showProjectSheet = true }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Icon(
                         Icons.Rounded.FolderOpen,
                         contentDescription = null,
                         tint = accentColor,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = currentProject?.title?.ifBlank {
-                                currentProject?.themePrompt?.take(16)?.ifBlank { "未命名创作项目" }
-                            } ?: "未命名创作项目",
+                            text = projectTitleDisplay,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = primaryText,
@@ -532,11 +591,19 @@ fun CreationStudioPane(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = buildString {
-                                append("模型：$activeOutlineModelLabel")
-                                if (beatsCount > 0) append(" · 细纲 $beatsCount 章")
-                                if (currentProject?.firstChapterDraft?.isNotBlank() == true) {
-                                    append(" · 正文 ${currentProject!!.firstChapterDraft.length} 字")
+                            text = if (twoPane) {
+                                buildString {
+                                    append("模型：$activeOutlineModelLabel")
+                                    if (beatsCount > 0) append(" · 细纲 $beatsCount 章")
+                                    if (currentProject?.firstChapterDraft?.isNotBlank() == true) {
+                                        append(" · 正文 ${currentProject!!.firstChapterDraft.length} 字")
+                                    }
+                                }
+                            } else {
+                                buildString {
+                                    append("$modeShortLabel · 步$compactStageNum/4")
+                                    if (enabledRefs.isNotEmpty()) append(" · 资料${enabledRefs.size}")
+                                    if (beatsCount > 0) append(" · 细纲${beatsCount}章")
                                 }
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -547,116 +614,174 @@ fun CreationStudioPane(
                     }
                 }
 
-                IconButton(
+                // 透明上下文胶囊：随时点击查看本轮发送了多少设定、摘要与近况原话
+                Surface(
+                    shape = CircleShape,
+                    color = when {
+                        contextSnapshot.hasNeedsCompression -> MaterialTheme.colorScheme.error.copy(alpha = if (isDark) 0.24f else 0.14f)
+                        contextSnapshot.summaryChars > 0 -> NovelColors.Mint.copy(alpha = if (isDark) 0.20f else 0.14f)
+                        else -> MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.10f)
+                    },
+                    border = BorderStroke(
+                        0.6.dp,
+                        if (contextSnapshot.hasNeedsCompression) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                        }
+                    ),
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showRenameDialog = true
-                    },
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.11f))
-                ) {
-                    Icon(
-                        Icons.Rounded.Edit,
-                        contentDescription = "重命名项目",
-                        tint = accentColor,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-
-                GlassFilterPill(
-                    label = "资料 ${enabledRefs.size}",
-                    selected = enabledRefs.isNotEmpty(),
-                    onClick = { showReferenceSheet = true }
-                )
-                GlassFilterPill(
-                    label = if (currentProject?.firstChapterDraft?.isNotBlank() == true) "大纲·正文" else "大纲/写章",
-                    selected = currentProject?.masterOutline?.isNotBlank() == true ||
-                        currentProject?.firstChapterDraft?.isNotBlank() == true,
-                    onClick = {
-                        outlineSheetInitialTab = if (currentProject?.firstChapterDraft?.isNotBlank() == true) 1 else 0
-                        showOutlineDraftSheet = true
+                        showContextSheet = true
                     }
-                )
-                if (messages.isNotEmpty() && activeMode != CreationMode.FREE_THEME) {
-                    IconButton(
-                        onClick = { confirmClearMessages = true },
-                        modifier = Modifier.size(30.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Icon(
-                            Icons.Rounded.DeleteOutline,
-                            contentDescription = "清空对话",
-                            tint = secondaryText,
-                            modifier = Modifier.size(17.dp)
+                            Icons.Rounded.History,
+                            contentDescription = "上下文与记忆",
+                            tint = if (contextSnapshot.hasNeedsCompression) MaterialTheme.colorScheme.error else accentColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "${contextSnapshot.includedRecentMessages}/${contextSnapshot.windowLimit}" +
+                                if (contextSnapshot.summaryChars > 0) "·忆" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (contextSnapshot.hasNeedsCompression) MaterialTheme.colorScheme.error else primaryText,
+                            maxLines = 1
                         )
                     }
+                }
+
+                if (twoPane) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showRenameDialog = true
+                        },
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.11f))
+                    ) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "重命名项目",
+                            tint = accentColor,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+
+                    GlassFilterPill(
+                        label = "资料 ${enabledRefs.size}",
+                        selected = enabledRefs.isNotEmpty(),
+                        onClick = { showReferenceSheet = true }
+                    )
+                    GlassFilterPill(
+                        label = if (currentProject?.firstChapterDraft?.isNotBlank() == true) "大纲·正文" else "大纲/写章",
+                        selected = currentProject?.masterOutline?.isNotBlank() == true ||
+                            currentProject?.firstChapterDraft?.isNotBlank() == true,
+                        onClick = {
+                            outlineSheetInitialTab = if (currentProject?.firstChapterDraft?.isNotBlank() == true) 1 else 0
+                            showOutlineDraftSheet = true
+                        }
+                    )
+                    if (messages.isNotEmpty() && activeMode != CreationMode.FREE_THEME) {
+                        IconButton(
+                            onClick = { confirmClearMessages = true },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "清空对话",
+                                tint = secondaryText,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                } else {
+                    GlassCircleButton(
+                        icon = Icons.Rounded.Tune,
+                        contentDescription = "打开创作工作台（切换模式、向导、资料、大纲）",
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showWorkbenchHubSheet = true
+                        },
+                        size = 34.dp,
+                        state = null,
+                        tint = accentColor
+                    )
                 }
             }
         }
 
-        // 4 步可视化创作向导条：构思/资料 → 敲定大纲 → 写第一章 → 入书架续写
-        CreationWizardStepper(
-            project = currentProject,
-            hasMessages = messages.isNotEmpty(),
-            enabledRefCount = enabledRefs.size,
-            activeMode = activeMode,
-            isBusy = discussionGenerating || chapterGenerating || publishingBook,
-            hazeState = hazeState,
-            onStepIdeationClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                showReferenceSheet = true
-            },
-            onStepOutlineClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                val hasOutline = currentProject?.masterOutline?.isNotBlank() == true ||
-                    currentProject?.upcomingPlan?.isNotBlank() == true
-                if (!hasOutline && activeMode == CreationMode.CO_CREATE && messages.isNotEmpty() && !discussionGenerating) {
-                    viewModel.synthesizeOutline()
-                } else {
-                    outlineSheetInitialTab = 0
-                    showOutlineDraftSheet = true
-                }
-            },
-            onStepFirstChapterClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                outlineSheetInitialTab = 1
-                showOutlineDraftSheet = true
-            },
-            onStepPublishClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                val hasDraft = currentProject?.firstChapterDraft?.isNotBlank() == true
-                if (hasDraft && !publishingBook && !chapterGenerating) {
-                    viewModel.publishToBookshelf { target ->
-                        onOpenContinuation(target.bookId, target.firstChapterId)
+        if (twoPane) {
+            // 平板宽屏保留常驻 4 步向导与模式切换，手机端已整合进「工作台」与上下文弹窗释放主屏高度
+            CreationWizardStepper(
+                project = currentProject,
+                hasMessages = messages.isNotEmpty(),
+                enabledRefCount = enabledRefs.size,
+                activeMode = activeMode,
+                isBusy = discussionGenerating || chapterGenerating || publishingBook,
+                hazeState = hazeState,
+                onStepIdeationClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showReferenceSheet = true
+                },
+                onStepOutlineClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val hasOutline = currentProject?.masterOutline?.isNotBlank() == true ||
+                        currentProject?.upcomingPlan?.isNotBlank() == true
+                    if (!hasOutline && activeMode == CreationMode.CO_CREATE && messages.isNotEmpty() && !discussionGenerating) {
+                        viewModel.synthesizeOutline()
+                    } else {
+                        outlineSheetInitialTab = 0
+                        showOutlineDraftSheet = true
                     }
-                } else {
+                },
+                onStepFirstChapterClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     outlineSheetInitialTab = 1
                     showOutlineDraftSheet = true
-                }
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = headerPad)
-                .padding(bottom = 8.dp)
-        )
+                },
+                onStepPublishClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    val hasDraft = currentProject?.firstChapterDraft?.isNotBlank() == true
+                    if (hasDraft && !publishingBook && !chapterGenerating) {
+                        viewModel.publishToBookshelf { target ->
+                            onOpenContinuation(target.bookId, target.firstChapterId)
+                        }
+                    } else {
+                        outlineSheetInitialTab = 1
+                        showOutlineDraftSheet = true
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = headerPad)
+                    .padding(bottom = 8.dp)
+            )
 
-        // 三种创作模式分段切换
-        SegmentedControl(
-            options = CreationMode.entries,
-            selected = activeMode,
-            labelOf = { mode ->
-                when (mode) {
-                    CreationMode.CO_CREATE -> "共创讨论"
-                    CreationMode.AI_PROPOSAL -> "AI 提案"
-                    CreationMode.FREE_THEME -> "主题直写"
-                }
-            },
-            onSelect = { viewModel.updateMode(it) },
-            modifier = Modifier
-                .padding(horizontal = headerPad)
-                .padding(bottom = 8.dp)
-        )
+            SegmentedControl(
+                options = CreationMode.entries,
+                selected = activeMode,
+                labelOf = { mode ->
+                    when (mode) {
+                        CreationMode.CO_CREATE -> "共创讨论"
+                        CreationMode.AI_PROPOSAL -> "AI 提案"
+                        CreationMode.FREE_THEME -> "主题直写"
+                    }
+                },
+                onSelect = { viewModel.updateMode(it) },
+                modifier = Modifier
+                    .padding(horizontal = headerPad)
+                    .padding(bottom = 8.dp)
+            )
+        }
 
         statusMessage?.let { msg ->
             Surface(
@@ -736,6 +861,7 @@ fun CreationStudioPane(
                 listState = listState,
                 horizontalPadding = headerPad,
                 maxBubbleWidth = if (twoPane) 560.dp else 340.dp,
+                selectedDirections = selectedDirections,
                 decodeQuickOptions = viewModel::decodeQuickOptions,
                 decodeProposals = viewModel::decodeProposals,
                 onStarterPrompt = { prompt ->
@@ -746,9 +872,13 @@ fun CreationStudioPane(
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     viewModel.requestProposals(hint)
                 },
-                onSelectDirection = { dir ->
+                onToggleDirection = { dir ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.sendDiscussion("我倾向这个方向：$dir")
+                    selectedDirections = if (dir in selectedDirections) {
+                        selectedDirections - dir
+                    } else {
+                        selectedDirections + dir
+                    }
                 },
                 onAdoptProposal = { proposal, buildOutline ->
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -805,56 +935,140 @@ fun CreationStudioPane(
         }
 
         if (activeMode != CreationMode.FREE_THEME) {
-            // 快捷操作条（AI 提案 / 整理定稿 / 上传资料）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (twoPane) 0.dp else 14.dp)
-                    .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassFilterPill(
-                    label = "上传参考资料",
-                    selected = false,
-                    onClick = { showReferenceSheet = true }
-                )
-                if (activeMode == CreationMode.AI_PROPOSAL) {
-                    GlassFilterPill(
-                        label = "换一批 3 套剧情走向",
-                        selected = true,
-                        onClick = { if (!discussionGenerating) viewModel.requestProposals(input) }
-                    )
-                } else {
-                    GlassFilterPill(
-                        label = "整理定稿大纲",
-                        selected = messages.isNotEmpty(),
-                        onClick = { if (!discussionGenerating) viewModel.synthesizeOutline() }
-                    )
-                    GlassFilterPill(
-                        label = "帮我想 3 个走向",
-                        selected = false,
-                        onClick = {
-                            if (!discussionGenerating) {
-                                viewModel.requestProposals(input)
-                            }
-                        }
-                    )
+            val bottomPad = if (twoPane) 0.dp else 14.dp
+            // 1. 多选待发送提示条（勾选 1 项及以上走向/问题选项时才出现）
+            AnimatedVisibility(visible = selectedDirections.isNotEmpty() && !discussionGenerating) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = bottomPad)
+                        .padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "已勾选 ${selectedDirections.size} 项（可直接发送或输入补充）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                        )
+                    }
+                    TextButton(
+                        onClick = { selectedDirections = emptyList() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("清空", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
 
+            // 2. 折叠式快捷工具抽屉：默认收起不占屏，平板或点击 + 号时展开
+            AnimatedVisibility(visible = twoPane || showQuickActionsDrawer) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = bottomPad)
+                        .padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassFilterPill(
+                        label = "参考资料(${enabledRefs.size})",
+                        selected = enabledRefs.isNotEmpty(),
+                        onClick = {
+                            showQuickActionsDrawer = false
+                            showReferenceSheet = true
+                        }
+                    )
+                    if (activeMode == CreationMode.AI_PROPOSAL) {
+                        GlassFilterPill(
+                            label = "换一批 3 套剧情走向",
+                            selected = true,
+                            onClick = {
+                                showQuickActionsDrawer = false
+                                if (!discussionGenerating) {
+                                    val combined = composeMultiSelectDirectionReply(selectedDirections, input)
+                                    selectedDirections = emptyList()
+                                    if (combined.isNotBlank()) input = ""
+                                    viewModel.requestProposals(combined)
+                                }
+                            }
+                        )
+                    } else {
+                        GlassFilterPill(
+                            label = "整理定稿大纲",
+                            selected = messages.isNotEmpty(),
+                            onClick = {
+                                showQuickActionsDrawer = false
+                                if (!discussionGenerating) viewModel.synthesizeOutline()
+                            }
+                        )
+                        GlassFilterPill(
+                            label = "帮我想 3 个走向",
+                            selected = false,
+                            onClick = {
+                                showQuickActionsDrawer = false
+                                if (!discussionGenerating) {
+                                    val combined = composeMultiSelectDirectionReply(selectedDirections, input)
+                                    selectedDirections = emptyList()
+                                    if (combined.isNotBlank()) input = ""
+                                    viewModel.requestProposals(combined)
+                                }
+                            }
+                        )
+                    }
+                    if (!twoPane) {
+                        GlassFilterPill(
+                            label = if (currentProject?.firstChapterDraft?.isNotBlank() == true) "大纲·正文" else "大纲/写章",
+                            selected = false,
+                            onClick = {
+                                showQuickActionsDrawer = false
+                                outlineSheetInitialTab = if (currentProject?.firstChapterDraft?.isNotBlank() == true) 1 else 0
+                                showOutlineDraftSheet = true
+                            }
+                        )
+                        GlassFilterPill(
+                            label = "工作台",
+                            selected = false,
+                            onClick = {
+                                showQuickActionsDrawer = false
+                                showWorkbenchHubSheet = true
+                            }
+                        )
+                    }
+                }
+            }
+
+            val canSendCombined = input.isNotBlank() ||
+                selectedDirections.isNotEmpty() ||
+                activeMode == CreationMode.AI_PROPOSAL
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = if (twoPane) 0.dp else 14.dp)
+                    .padding(horizontal = bottomPad)
                     .padding(bottom = inputBottomPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 GlassCircleButton(
-                    icon = Icons.Rounded.AttachFile,
-                    contentDescription = "上传参考资料",
-                    onClick = { showReferenceSheet = true },
+                    icon = if (!twoPane && showQuickActionsDrawer) Icons.Rounded.Close else if (twoPane) Icons.Rounded.AttachFile else Icons.Rounded.Add,
+                    contentDescription = if (twoPane) "上传参考资料" else "展开创作快捷操作",
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (twoPane) {
+                            showReferenceSheet = true
+                        } else {
+                            showQuickActionsDrawer = !showQuickActionsDrawer
+                        }
+                    },
                     size = 44.dp,
                     state = hazeState
                 )
@@ -863,18 +1077,21 @@ fun CreationStudioPane(
                     onValueChange = { input = it },
                     placeholder = when {
                         discussionGenerating -> "AI 正在构思创作方案…"
-                        activeMode == CreationMode.AI_PROPOSAL -> "输入补充偏好（留空也可直接点发送让 AI 提案）…"
-                        else -> "输入脑洞、人设或回复 AI 提问，一起打磨大纲…"
+                        selectedDirections.isNotEmpty() -> "补充想法，或直接点发送已选 ${selectedDirections.size} 项…"
+                        activeMode == CreationMode.AI_PROPOSAL -> "输入补充偏好（留空也可直接让 AI 提案）…"
+                        else -> "输入脑洞、回复问题，或勾选上方选项一并发送…"
                     },
                     generating = discussionGenerating,
-                    canSend = input.isNotBlank() || activeMode == CreationMode.AI_PROPOSAL,
+                    canSend = canSendCombined,
                     onSend = {
-                        val text = input
+                        val combined = composeMultiSelectDirectionReply(selectedDirections, input)
                         input = ""
+                        selectedDirections = emptyList()
+                        showQuickActionsDrawer = false
                         if (activeMode == CreationMode.AI_PROPOSAL) {
-                            viewModel.requestProposals(text)
-                        } else {
-                            viewModel.sendDiscussion(text)
+                            viewModel.requestProposals(combined)
+                        } else if (combined.isNotBlank()) {
+                            viewModel.sendDiscussion(combined)
                         }
                     },
                     onStop = { viewModel.stopAllGeneration() },
@@ -957,6 +1174,54 @@ fun CreationStudioPane(
         )
     }
 
+    if (showContextSheet) {
+        CreationContextInspectorSheet(
+            project = currentProject,
+            snapshot = contextSnapshot,
+            modelLabel = activeOutlineModelLabel,
+            compressingMemory = compressingMemory,
+            onUpdateWindowLimit = { viewModel.updateContextWindowMessages(it) },
+            onUpdateSummary = { viewModel.updateConversationSummaryManual(it) },
+            onCompressNow = { viewModel.compressEarlierHistoryNow(silent = false) },
+            onOpenReferences = { showReferenceSheet = true },
+            onOpenOutline = {
+                outlineSheetInitialTab = 0
+                showOutlineDraftSheet = true
+            },
+            onDismiss = { showContextSheet = false }
+        )
+    }
+
+    if (showWorkbenchHubSheet) {
+        CreationWorkbenchHubSheet(
+            project = currentProject,
+            activeMode = activeMode,
+            enabledRefCount = enabledRefs.size,
+            beatsCount = beatsCount,
+            hasMessages = messages.isNotEmpty(),
+            discussionGenerating = discussionGenerating,
+            chapterGenerating = chapterGenerating,
+            publishingBook = publishingBook,
+            onSelectMode = { viewModel.updateMode(it) },
+            onOpenProjectList = { showProjectSheet = true },
+            onRenameProject = { showRenameDialog = true },
+            onCreateNewProject = { viewModel.createNewProject(activeMode) },
+            onOpenReferences = { showReferenceSheet = true },
+            onOpenOutlineTab = { tab ->
+                outlineSheetInitialTab = tab
+                showOutlineDraftSheet = true
+            },
+            onSynthesizeOutline = { viewModel.synthesizeOutline() },
+            onPublishAndOpenContinuation = {
+                viewModel.publishToBookshelf { target ->
+                    onOpenContinuation(target.bookId, target.firstChapterId)
+                }
+            },
+            onClearMessages = { confirmClearMessages = true },
+            onDismiss = { showWorkbenchHubSheet = false }
+        )
+    }
+
     if (confirmClearMessages) {
         AdaptiveGlassDialog(
             onDismissRequest = { confirmClearMessages = false }
@@ -991,7 +1256,7 @@ fun CreationStudioPane(
 }
 
 @Composable
-private fun CreationWizardStepper(
+internal fun CreationWizardStepper(
     project: CreationProjectEntity?,
     hasMessages: Boolean,
     enabledRefCount: Int,
@@ -1175,11 +1440,12 @@ private fun CreationChatList(
     listState: LazyListState,
     horizontalPadding: Dp,
     maxBubbleWidth: Dp,
+    selectedDirections: List<String>,
     decodeQuickOptions: (String) -> List<String>,
     decodeProposals: (String) -> List<StoryProposal>,
     onStarterPrompt: (String) -> Unit,
     onRequestProposals: (String) -> Unit,
-    onSelectDirection: (String) -> Unit,
+    onToggleDirection: (String) -> Unit,
     onAdoptProposal: (StoryProposal, Boolean) -> Unit,
     onAdoptOutline: (CreationMessageEntity) -> Unit,
     onAdoptAndWriteFirstChapter: (CreationMessageEntity) -> Unit,
@@ -1269,13 +1535,14 @@ private fun CreationChatList(
                     message = msg,
                     quickOptions = quickOptions,
                     proposals = proposals,
+                    selectedDirections = selectedDirections,
                     isLatestAssistant = isLatestAssistant,
                     generating = generating,
                     isDark = isDark,
                     primaryText = primaryText,
                     secondaryText = secondaryText,
                     accentColor = accentColor,
-                    onSelectDirection = onSelectDirection,
+                    onToggleDirection = onToggleDirection,
                     onAdoptProposal = onAdoptProposal,
                     onAdoptOutline = { onAdoptOutline(msg) },
                     onAdoptAndWriteFirstChapter = { onAdoptAndWriteFirstChapter(msg) },
@@ -1459,13 +1726,14 @@ private fun CreationAssistantMessageCard(
     message: CreationMessageEntity,
     quickOptions: List<String>,
     proposals: List<StoryProposal>,
+    selectedDirections: List<String>,
     isLatestAssistant: Boolean,
     generating: Boolean,
     isDark: Boolean,
     primaryText: Color,
     secondaryText: Color,
     accentColor: Color,
-    onSelectDirection: (String) -> Unit,
+    onToggleDirection: (String) -> Unit,
     onAdoptProposal: (StoryProposal, Boolean) -> Unit,
     onAdoptOutline: () -> Unit,
     onAdoptAndWriteFirstChapter: () -> Unit,
@@ -1672,31 +1940,54 @@ private fun CreationAssistantMessageCard(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 if (quickOptions.isNotEmpty()) {
                     Text(
-                        text = "点选倾向的方向继续推演：",
+                        text = "勾选多项组合回复（也可在下方输入补充后一并发送）：",
                         style = MaterialTheme.typography.labelSmall,
                         color = secondaryText
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         quickOptions.forEach { option ->
+                            val picked = option in selectedDirections
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.18f else 0.10f),
-                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                                color = MaterialTheme.colorScheme.primary.copy(
+                                    alpha = when {
+                                        picked -> if (isDark) 0.28f else 0.16f
+                                        else -> if (isDark) 0.14f else 0.08f
+                                    }
+                                ),
+                                border = BorderStroke(
+                                    width = if (picked) 1.dp else 0.6.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(
+                                        alpha = if (picked) 0.72f else 0.24f
+                                    )
+                                ),
                                 enabled = !generating,
-                                onClick = { onSelectDirection(option) },
+                                onClick = { onToggleDirection(option) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = buildMarkdownInlineAnnotatedString(
-                                        text = option,
-                                        accentColor = accentColor,
-                                        codeBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
-                                        codeTextColor = primaryText
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = primaryText,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = if (picked) "已勾选" else "未勾选",
+                                        tint = if (picked) accentColor else secondaryText.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = buildMarkdownInlineAnnotatedString(
+                                            text = option,
+                                            accentColor = accentColor,
+                                            codeBackgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.11f),
+                                            codeTextColor = primaryText
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = primaryText,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
