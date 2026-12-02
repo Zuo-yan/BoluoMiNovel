@@ -9,6 +9,7 @@ import kotlinx.serialization.json.jsonObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.TextNode
 import java.security.MessageDigest
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -275,6 +276,13 @@ object SfProtocol {
             ?: 0
         val lastUpdateTime = meta.text("lastUpdateTime").ifBlank { meta.text("signStatus") }
         val latestChapterTitle = meta.text("latestChapTitle").ifBlank { exp.text("latestChapTitle") }
+        val authorId = sequenceOf(
+            meta.text("authorId"),
+            meta.text("accountId"),
+            exp.obj("authorInfo").text("accountId"),
+            exp.obj("author").text("accountId"),
+            exp.text("authorId")
+        ).firstOrNull { it.matches(Regex("\\d+")) }
         return SfBookDetail(
             id = id,
             title = core.title,
@@ -291,7 +299,8 @@ object SfProtocol {
             ticketCount = ticketCount,
             point = core.point,
             lastUpdateTime = lastUpdateTime,
-            latestChapterTitle = latestChapterTitle
+            latestChapterTitle = latestChapterTitle,
+            authorId = authorId
         )
     }
 
@@ -424,4 +433,463 @@ object SfProtocol {
             raw.replace(Regex("\\[em:sfgirl:\\d+]", RegexOption.IGNORE_CASE), "[表情]")
                 .replace(Regex("<br\\s*/?>|</p>", RegexOption.IGNORE_CASE), "\n")
         ).wholeText().trim()
+
+    private fun parseSfTimestampMillis(value: String): Long? {
+        val raw = value.trim()
+        if (raw.isBlank()) return null
+        raw.toLongOrNull()?.let { numeric ->
+            return when {
+                numeric <= 0L -> null
+                numeric < 10_000_000_000L -> numeric * 1000L
+                else -> numeric
+            }
+        }
+        parseShelfMarkTime(raw)?.let { return it }
+        return runCatching {
+            LocalDate.parse(raw.take(10), DateTimeFormatter.ISO_LOCAL_DATE)
+                .atTime(23, 59, 59)
+                .toInstant(ZoneOffset.ofHours(8))
+                .toEpochMilli()
+        }.getOrNull()
+    }
+
+    private fun JsonObject.firstInt(vararg keys: String): Int? =
+        keys.firstNotNullOfOrNull { k -> text(k).toDoubleOrNull()?.toInt() }
+
+    private fun JsonObject.extractArray(vararg keys: String): List<JsonElement>? {
+        for (key in keys) {
+            val arr = get(key) as? JsonArray
+            if (arr != null) return arr
+        }
+        return null
+    }
+
+    fun parsePostedParagraphComment(
+        data: JsonElement,
+        fallbackRow: Int,
+        fallbackContent: String,
+        fallbackAccount: SfAccount? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): SfParagraphComment {
+        val root = data as? JsonObject
+        val obj = root?.let {
+            (it["tsukkomi"] as? JsonObject) ?: (it["item"] as? JsonObject) ?: it
+        }
+        val id = obj?.text("tsukkomiId")?.ifBlank { obj.text("id") }
+            ?.takeIf { it.matches(Regex("\\d+")) }
+            ?: "local-$nowMs"
+        val row = obj?.firstInt("row", "paraIndex", "paragraphIndex", "chapParaIndex") ?: fallbackRow
+        val content = obj?.text("content")?.ifBlank { obj.text("text") }?.let(::plainComment)
+            ?.ifBlank { null }
+            ?: fallbackContent.trim()
+        val parsedAuthor = obj?.let { extractCommentAuthor(it, includeReplyUser = false) }
+        val displayName = parsedAuthor?.displayName?.takeIf { it != "菠萝包读者" }
+            ?: fallbackAccount?.name?.ifBlank { null }
+            ?: "我"
+        val avatar = parsedAuthor?.avatar ?: fallbackAccount?.avatar
+        return SfParagraphComment(
+            id = id,
+            row = row.coerceAtLeast(0),
+            displayName = displayName,
+            avatar = avatar,
+            content = content,
+            createTime = formatSfTimestamp(obj?.text("postDate").orEmpty(), obj?.text("createTime").orEmpty())
+                .ifBlank { "刚刚" },
+            favCount = obj?.firstInt("favNum", "favCount", "likeCount") ?: 0,
+            replyNum = obj?.firstInt("replyNum") ?: 0,
+            roleName = parsedAuthor?.roleName.orEmpty(),
+            replies = obj?.let(::parseParagraphReplies).orEmpty()
+        )
+    }
+
+    fun parsePostedParagraphReply(
+        data: JsonElement,
+        fallbackContent: String,
+        fallbackAccount: SfAccount? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): SfParagraphReply {
+        val root = data as? JsonObject
+        val obj = root?.let {
+            (it["reply"] as? JsonObject) ?: (it["item"] as? JsonObject) ?: it
+        }
+        val id = obj?.text("replyId")?.ifBlank { obj.text("tsukkomiReplyId") }
+            ?.ifBlank { obj.text("id") }
+            ?.takeIf { it.isNotBlank() }
+            ?: "local-reply-$nowMs"
+        val content = obj?.text("content")?.ifBlank { obj.text("replyContent") }?.let(::plainComment)
+            ?.ifBlank { null }
+            ?: fallbackContent.trim()
+        val parsedAuthor = obj?.let { extractCommentAuthor(it, includeReplyUser = true) }
+        val displayName = parsedAuthor?.displayName?.takeIf { it != "菠萝包读者" }
+            ?: fallbackAccount?.name?.ifBlank { null }
+            ?: "我"
+        val avatar = parsedAuthor?.avatar ?: fallbackAccount?.avatar
+        return SfParagraphReply(
+            id = id,
+            displayName = displayName,
+            avatar = avatar,
+            content = content,
+            createTime = formatSfTimestamp(
+                obj?.text("replyDate").orEmpty(),
+                obj?.text("postDate").orEmpty(),
+                obj?.text("createTime").orEmpty()
+            ).ifBlank { "刚刚" },
+            roleName = parsedAuthor?.roleName.orEmpty()
+        )
+    }
+
+    fun parsePostedNovelComment(
+        data: JsonElement,
+        fallbackContent: String,
+        fallbackAccount: SfAccount? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): SfComment {
+        val root = data as? JsonObject
+        val obj = root?.let {
+            (it["cmt"] as? JsonObject) ?: (it["comment"] as? JsonObject) ?: it
+        }
+        val id = obj?.text("commentId")?.ifBlank { obj.text("id") }
+            ?.takeIf { it.isNotBlank() }
+            ?: "local-cmt-$nowMs"
+        val content = obj?.text("content")?.let(::plainComment)?.ifBlank { null }
+            ?: fallbackContent.trim()
+        val name = obj?.text("displayName")?.ifBlank { obj.obj("postUser").text("nickName") }
+            ?.ifBlank { null }
+            ?: fallbackAccount?.name?.ifBlank { null }
+            ?: "我"
+        val avatar = obj?.text("avatar")?.takeIf { it.isNotBlank() }
+            ?: fallbackAccount?.avatar
+        return SfComment(
+            id = id,
+            displayName = name,
+            avatar = avatar,
+            content = content,
+            createTime = formatSfTimestamp(obj?.text("createTime").orEmpty(), obj?.text("postDate").orEmpty())
+                .ifBlank { "刚刚" },
+            favCount = obj?.firstInt("favCount", "favNum", "likeCount") ?: 0,
+            replyNum = obj?.firstInt("replyNum") ?: 0,
+            vipLevel = obj?.firstInt("vipLevel") ?: (fallbackAccount?.vipLevel ?: 0),
+            isStick = obj?.flag("isStick") == true
+        )
+    }
+
+    fun parseLikeCount(data: JsonElement): Int? = when (data) {
+        is JsonPrimitive -> data.contentOrNull?.toIntOrNull()
+        is JsonObject -> {
+            val exp = data.obj("expand")
+            data.firstInt("favNum", "favCount", "likeCount", "count", "num")
+                ?: exp.firstInt("favNum", "favCount", "likeCount", "count")
+        }
+        else -> null
+    }
+
+    fun parsePurchasedBooks(data: JsonElement): List<SfPurchasedBook> {
+        val list = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data.extractArray("novels", "buyNovels", "items", "list", "records")
+                ?: throw SfException(SfFailureKind.INVALID, "已购书籍清单返回格式已变化")
+            else -> throw SfException(SfFailureKind.INVALID, "已购书籍清单返回格式已变化")
+        }
+        return list.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val novel = (obj["novel"] as? JsonObject) ?: obj
+            val exp = novel.obj("expand")
+            val id = novel.text("novelId").ifBlank { obj.text("novelId") }.ifBlank { novel.text("id") }
+            if (!id.matches(Regex("\\d+"))) return@mapNotNull null
+            val finishFlag = when {
+                novel.text("isFinish").isNotBlank() -> novel.flag("isFinish")
+                exp.text("isFinish").isNotBlank() -> exp.flag("isFinish")
+                else -> null
+            }
+            val purchasedCount = obj.firstInt("buyChapCount", "buyCount", "purchasedCount", "chapCount")
+                ?: novel.firstInt("buyChapCount", "buyCount")
+            val totalChapters = novel.firstInt("totalChapCount", "chapNum", "totalChapters")
+                ?: exp.firstInt("chapNum")
+            val buyTime = formatSfTimestamp(
+                obj.text("lastBuyTime"),
+                obj.text("buyTime"),
+                obj.text("buyDateTime"),
+                novel.text("lastUpdateTime")
+            )
+            SfPurchasedBook(
+                id = id,
+                title = novel.text("novelName").ifBlank { novel.text("name") }.ifBlank { "未命名作品" },
+                author = novel.text("authorName").ifBlank { exp.text("authorName") },
+                cover = exp.text("bigNovelCover").ifBlank { novel.text("novelCover") }.takeIf { it.isNotBlank() },
+                intro = exp.text("intro").ifBlank { novel.text("intro") },
+                isFinish = finishFlag,
+                purchasedChapterCount = purchasedCount,
+                totalChapters = totalChapters,
+                lastPurchasedAt = buyTime
+            )
+        }.distinctBy { it.id }
+    }
+
+    fun parseCoupons(
+        data: JsonElement,
+        totalFallback: Int = 0,
+        nowMs: Long = System.currentTimeMillis()
+    ): SfCouponSummary {
+        val list = when (data) {
+            is JsonArray -> data
+            is JsonObject -> {
+                val arr = data.extractArray("coupons", "items", "list", "records", "couponList")
+                if (arr == null) {
+                    val total = data.firstInt("couponsRemain", "coupons", "totalCoupon", "total") ?: totalFallback
+                    return SfCouponSummary(
+                        items = emptyList(),
+                        totalCoupons = total,
+                        detailsSupported = false,
+                        fallbackMessage = "当前平台仅返回代券总额（$total），未提供逐张有效期明细"
+                    )
+                }
+                arr
+            }
+            else -> return SfCouponSummary(
+                items = emptyList(),
+                totalCoupons = totalFallback,
+                detailsSupported = false,
+                fallbackMessage = "当前平台仅返回代券总额（$totalFallback），未提供逐张有效期明细"
+            )
+        }
+        val items = list.mapIndexedNotNull { index, element ->
+            val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+            val exp = obj.obj("expand")
+            val remain = obj.firstInt("remain", "remainCoupon", "couponsRemain", "balance", "coupon", "amount", "money")
+                ?: exp.firstInt("remain", "couponsRemain")
+                ?: return@mapIndexedNotNull null
+            val amount = obj.firstInt("totalCoupon", "originCoupon", "amount", "coupon", "money") ?: remain
+            val id = obj.text("couponId").ifBlank { obj.text("id") }.ifBlank { "coupon-$index" }
+            val rawExpire = sequenceOf(
+                obj.text("endTime"),
+                obj.text("expireTime"),
+                obj.text("expiredTime"),
+                obj.text("validEndTime"),
+                obj.text("endDate"),
+                exp.text("endTime")
+            ).firstOrNull { it.isNotBlank() }.orEmpty()
+            val expireMs = parseSfTimestampMillis(rawExpire)
+            val isExpired = obj.flag("isExpired") || (expireMs != null && expireMs <= nowMs)
+            val isExpiringSoon = !isExpired && expireMs != null && (expireMs - nowMs) <= 3L * 24L * 3600_000L
+            SfCouponItem(
+                id = id,
+                amount = amount.coerceAtLeast(0),
+                remainAmount = remain.coerceAtLeast(0),
+                title = obj.text("name").ifBlank { obj.text("title") }.ifBlank { obj.text("typeName") }.ifBlank { "阅读代券" },
+                source = obj.text("source").ifBlank { obj.text("from") }.ifBlank { obj.text("desc") }.ifBlank { obj.text("remark") },
+                expiresAt = formatSfTimestamp(rawExpire),
+                expiresAtMillis = expireMs,
+                isExpired = isExpired,
+                isExpiringSoon = isExpiringSoon
+            )
+        }
+        val sum = items.filterNot { it.isExpired }.sumOf { it.remainAmount }.takeIf { items.isNotEmpty() } ?: totalFallback
+        return SfCouponSummary(
+            items = items,
+            totalCoupons = maxOf(sum, totalFallback),
+            detailsSupported = true,
+            fallbackMessage = null
+        )
+    }
+
+    fun parseSignCalendar(data: JsonElement): SfSignCalendarState {
+        val obj = data as? JsonObject
+            ?: throw SfException(SfFailureKind.INVALID, "签到状态格式已变化")
+        val exp = obj.obj("expand")
+        val signedToday = obj.flag("isSigned") || obj.flag("signedToday") ||
+            obj.flag("todaySigned") || obj.flag("isSign") ||
+            exp.flag("isSigned") || exp.flag("signedToday")
+        val continuousDays = obj.firstInt("continuousDays", "continueDays", "serialDays", "signDays", "days")
+            ?: exp.firstInt("continuousDays", "continueDays", "signDays")
+            ?: 0
+        val rawDays = obj.extractArray("signedDays", "signDates", "calendar", "records", "monthSignDays")
+            ?: exp.extractArray("signedDays", "signDates", "calendar", "records")
+            ?: emptyList()
+        val days = rawDays.mapNotNull { el ->
+            when (el) {
+                is JsonPrimitive -> {
+                    val raw = el.contentOrNull?.trim().orEmpty()
+                    raw.toIntOrNull()?.takeIf { it in 1..31 }
+                        ?: Regex("\\d{4}-\\d{1,2}-(\\d{1,2})").find(raw)?.groupValues?.get(1)?.toIntOrNull()
+                }
+                is JsonObject -> {
+                    val signed = if (el.text("signed").isNotBlank() || el.text("isSigned").isNotBlank()) {
+                        el.flag("signed") || el.flag("isSigned")
+                    } else true
+                    if (!signed) null
+                    else el.firstInt("day", "dayOfMonth", "dateDay")?.takeIf { it in 1..31 }
+                        ?: Regex("\\d{4}-\\d{1,2}-(\\d{1,2})").find(el.text("date").ifBlank { el.text("signDate") })
+                            ?.groupValues?.get(1)?.toIntOrNull()
+                }
+                else -> null
+            }
+        }.distinct().sorted()
+        val hint = obj.text("rewardDesc").ifBlank { obj.text("msg") }.ifBlank { exp.text("rewardDesc") }
+        return SfSignCalendarState(
+            signedToday = signedToday,
+            continuousDays = continuousDays.coerceAtLeast(0),
+            monthlySignedDays = days,
+            rewardHint = hint,
+            supported = true
+        )
+    }
+
+    fun parseDailyTasks(data: JsonElement): List<SfDailyTask> {
+        val list = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data.extractArray("tasks", "dailyTasks", "items", "list", "records")
+                ?: throw SfException(SfFailureKind.INVALID, "每日任务返回格式已变化")
+            else -> throw SfException(SfFailureKind.INVALID, "每日任务返回格式已变化")
+        }
+        return list.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val exp = obj.obj("expand")
+            val id = obj.text("taskId").ifBlank { obj.text("id") }
+            if (id.isBlank()) return@mapNotNull null
+            val name = obj.text("name").ifBlank { obj.text("title") }.ifBlank { obj.text("taskName") }
+            if (name.isBlank()) return@mapNotNull null
+            val progress = obj.firstInt("progress", "curCount", "completeCount", "current", "finishNum") ?: 0
+            val target = (obj.firstInt("target", "requireCount", "maxCount", "total", "requireNum") ?: 1).coerceAtLeast(1)
+            val rawStatus = obj.text("status").ifBlank { obj.text("state") }.lowercase()
+            val isReceived = obj.flag("isReceived") || obj.flag("received") || obj.flag("isAwarded") ||
+                rawStatus in setOf("2", "claimed", "received", "awarded", "done")
+            val isClaimable = !isReceived && (
+                obj.flag("canReceive") || obj.flag("isFinished") || obj.flag("finished") ||
+                    rawStatus in setOf("1", "claimable", "completed", "finish") ||
+                    progress >= target
+                )
+            val status = when {
+                isReceived -> SfTaskStatus.CLAIMED
+                isClaimable -> SfTaskStatus.CLAIMABLE
+                else -> SfTaskStatus.IN_PROGRESS
+            }
+            val couponReward = obj.firstInt("coupons", "coupon", "rewardCoupon") ?: exp.firstInt("coupons")
+            val expReward = obj.firstInt("exp", "rewardExp")
+            val rewardText = obj.text("rewardDesc").ifBlank { obj.text("reward") }.ifBlank {
+                listOfNotNull(
+                    couponReward?.takeIf { it > 0 }?.let { "代券 +$it" },
+                    expReward?.takeIf { it > 0 }?.let { "经验 +$it" }
+                ).joinToString(" · ")
+            }
+            SfDailyTask(
+                id = id,
+                name = name,
+                description = obj.text("desc").ifBlank { obj.text("description") },
+                progress = progress.coerceAtLeast(0),
+                target = target,
+                rewardText = rewardText,
+                status = status
+            )
+        }.distinctBy { it.id }
+    }
+
+    fun parseTaskClaimResult(data: JsonElement): SfTaskClaimResult {
+        val obj = data as? JsonObject
+        val msg = obj?.text("msg")?.ifBlank { obj.text("message") }?.ifBlank { null } ?: "已领取任务奖励"
+        val coupon = obj?.firstInt("coupons", "coupon", "rewardCoupon")
+        val rewardText = obj?.text("rewardDesc")?.ifBlank { null }
+            ?: coupon?.takeIf { it > 0 }?.let { "代券 +$it" }
+            ?: ""
+        return SfTaskClaimResult(success = true, message = msg, rewardText = rewardText)
+    }
+
+    fun parseReadingFootprints(data: JsonElement): List<SfReadingFootprint> {
+        val list = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data.extractArray("items", "novels", "history", "records", "list")
+                ?: throw SfException(SfFailureKind.INVALID, "阅读足迹返回格式已变化")
+            else -> throw SfException(SfFailureKind.INVALID, "阅读足迹返回格式已变化")
+        }
+        return list.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val exp = obj.obj("expand")
+            val novel = (obj["novel"] as? JsonObject) ?: (exp["novel"] as? JsonObject) ?: obj
+            val novelExp = novel.obj("expand")
+            val novelId = novel.text("novelId").ifBlank { obj.text("novelId") }.ifBlank { novel.text("id") }
+            if (!novelId.matches(Regex("\\d+"))) return@mapNotNull null
+            val chapterObj = (obj["lastReadChapter"] as? JsonObject) ?: (exp["lastReadChapter"] as? JsonObject)
+            val chapterId = chapterObj?.text("chapId")?.ifBlank { obj.text("chapId") }?.ifBlank { obj.text("lastReadChapId") }
+                ?.takeIf { it.matches(Regex("\\d+")) }
+            val chapterTitle = chapterObj?.text("title")?.ifBlank { chapterObj.text("chapName") }
+                ?.ifBlank { obj.text("chapTitle") }?.ifBlank { obj.text("chapName") }
+                ?.ifBlank { obj.text("lastReadChapName") }
+                .orEmpty()
+            val readAt = formatSfTimestamp(
+                obj.text("readDate"),
+                obj.text("lastReadTime"),
+                obj.text("readTime"),
+                obj.text("updateTime"),
+                obj.text("markDateTime")
+            )
+            SfReadingFootprint(
+                novelId = novelId,
+                title = novel.text("novelName").ifBlank { novel.text("name") }.ifBlank { "未命名作品" },
+                author = novel.text("authorName").ifBlank { novelExp.text("authorName") },
+                cover = novelExp.text("bigNovelCover").ifBlank { exp.text("bigNovelCover") }
+                    .ifBlank { novel.text("novelCover") }.takeIf { it.isNotBlank() },
+                chapterId = chapterId,
+                chapterTitle = chapterTitle,
+                readAt = readAt
+            )
+        }.distinctBy { it.novelId }
+    }
+
+    fun parseAuthorDynamics(data: JsonElement): List<SfAuthorDynamic> {
+        val list = when (data) {
+            is JsonArray -> data
+            is JsonObject -> data.extractArray("dynamics", "items", "list", "records")
+                ?: throw SfException(SfFailureKind.INVALID, "作者动态返回格式已变化")
+            else -> throw SfException(SfFailureKind.INVALID, "作者动态返回格式已变化")
+        }
+        return list.mapIndexedNotNull { index, element ->
+            val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+            val exp = obj.obj("expand")
+            val novel = (obj["novel"] as? JsonObject) ?: (exp["novel"] as? JsonObject)
+            val id = obj.text("dynamicId").ifBlank { obj.text("id") }.ifBlank { "dyn-$index" }
+            val content = sequenceOf(
+                obj.text("content"),
+                obj.text("text"),
+                obj.text("summary"),
+                obj.text("desc"),
+                obj.text("title")
+            ).map(::plainComment).firstOrNull { it.isNotBlank() }.orEmpty()
+            val targetTitle = novel?.text("novelName").orEmpty().ifBlank { obj.text("novelName") }.ifBlank { obj.text("targetTitle") }
+            if (content.isBlank() && targetTitle.isBlank()) return@mapIndexedNotNull null
+            val targetBookId = novel?.text("novelId")?.ifBlank { obj.text("novelId") }?.takeIf { it.matches(Regex("\\d+")) }
+            val typeLabel = obj.text("typeName").ifBlank {
+                when (obj.text("type").ifBlank { obj.text("dynamicType") }) {
+                    "1", "novel", "update" -> "作品动态"
+                    "2", "post", "talk" -> "作者动态"
+                    else -> ""
+                }
+            }
+            SfAuthorDynamic(
+                id = id,
+                content = content.ifBlank { "发布了关于《$targetTitle》的动态" },
+                createTime = formatSfTimestamp(
+                    obj.text("createTime"),
+                    obj.text("postDate"),
+                    obj.text("addTime"),
+                    obj.text("updateDateTime")
+                ),
+                typeLabel = typeLabel,
+                likeCount = obj.firstInt("favNum", "favCount", "likeCount") ?: 0,
+                replyCount = obj.firstInt("replyNum", "commentNum", "replyCount") ?: 0,
+                targetTitle = targetTitle,
+                targetBookId = targetBookId
+            )
+        }.distinctBy { it.id }
+    }
+
+    fun parseFollowState(data: JsonElement): Boolean? {
+        val obj = data as? JsonObject ?: return null
+        val exp = obj.obj("expand")
+        val keys = listOf("isAttention", "isFollow", "followed", "isFollowing", "attention")
+        for (k in keys) {
+            val v = obj.text(k).ifBlank { exp.text(k) }.lowercase()
+            if (v == "true" || v == "1") return true
+            if (v == "false" || v == "0") return false
+        }
+        return null
+    }
 }

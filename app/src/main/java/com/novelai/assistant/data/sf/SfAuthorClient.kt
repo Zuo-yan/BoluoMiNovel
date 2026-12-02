@@ -13,7 +13,8 @@ data class SfAuthorWork(val id: String, val title: String)
 data class SfAuthorPortfolio(
     val name: String,
     val avatar: String?,
-    val works: List<SfAuthorWork>
+    val works: List<SfAuthorWork>,
+    val accountId: String? = null
 )
 
 /** Reads the public author portfolio rendered by the official mobile book page. */
@@ -53,6 +54,9 @@ object SfAuthorProtocol {
         val name = identity.ownText().trim()
             .ifBlank { identity.text().removePrefix(identity.selectFirst("img")?.text().orEmpty()).trim() }
         val avatar = identity.selectFirst("img[src]")?.absUrl("src")?.takeIf { it.isNotBlank() }
+        val accountId = section.select("a[href]").firstNotNullOfOrNull { link ->
+            Regex("/u/(\\d+)").find(link.attr("href"))?.groupValues?.get(1)
+        }
         val works = section.select("a[href^=/b/]").mapNotNull { link ->
             val id = Regex("^/b/(\\d+)/?$").find(link.attr("href"))?.groupValues?.get(1)
                 ?: return@mapNotNull null
@@ -60,6 +64,6 @@ object SfAuthorProtocol {
             if (title.isBlank()) null else SfAuthorWork(id, title)
         }.distinctBy { it.id }
         if (name.isBlank()) throw SfException(SfFailureKind.INVALID, "作者作品集缺少作者昵称")
-        return SfAuthorPortfolio(name, avatar, works)
+        return SfAuthorPortfolio(name, avatar, works, accountId)
     }
 }

@@ -40,7 +40,7 @@ class SfApi(
         // not proof of account risk. Re-sign and retry, still using the shared queue.
         val anonymousRead = cookie.isBlank() && body == null && method == "GET" &&
             (path == "noveltypes" || path == "comictypes" ||
-                listOf("novels/", "novel/", "bookList/", "comics", "ranks/", "search/", "Chaps/").any { path.startsWith(it) })
+                listOf("novels/", "novel/", "bookList/", "comics", "ranks/", "search/", "Chaps/", "users/").any { path.startsWith(it) })
         val comicChapters = path.startsWith("comics/") && path.endsWith("/chaps")
         val attempts = when {
             comicChapters -> 7
@@ -66,6 +66,25 @@ class SfApi(
         method: String = if (body == null) "GET" else "POST",
         recovery: Boolean = false
     ): Pair<JsonElement, SfResponse> = guard.request(path, recovery) {
+        executeHttp(path, cookie, body, method)
+    }
+
+    private suspend fun requestWrite(
+        path: String,
+        cookie: String,
+        body: String? = null,
+        method: String = "POST",
+        cooldownMs: Long = SfRequestGuard.WRITE_GAP
+    ): Pair<JsonElement, SfResponse> = guard.requestWrite(path, cooldownMs) {
+        executeHttp(path, cookie, body, method)
+    }
+
+    private suspend fun executeHttp(
+        path: String,
+        cookie: String,
+        body: String?,
+        method: String
+    ): Pair<JsonElement, SfResponse> {
         val nonce = UUID.randomUUID().toString().uppercase()
         val timestamp = System.currentTimeMillis()
         val headers = mutableMapOf(
@@ -87,13 +106,15 @@ class SfApi(
         }
         // HTTP-level controls must be processed even when a proxy returns HTML or an empty body.
         if (response.status == 429) throw SfException(SfFailureKind.RATE_LIMIT, "请求被限流", response.retryAfterMillis)
-        if (response.status in 500..599 || response.status == 408) {
+        if (response.status in 500..599 && response.status != 501 || response.status == 408) {
             throw SfException(SfFailureKind.NETWORK, "服务暂不可用，请稍后重试")
         }
         if (response.status in 300..399) {
             throw SfException(SfFailureKind.CLIENT, "服务要求重定向，请检查客户端更新")
         }
-        if (method == "DELETE" && response.status == 204 && response.body.isBlank()) return@request JsonNull to response
+        if (method in listOf("POST", "PUT", "DELETE") && response.status in 200..299 && response.body.isBlank()) {
+            return JsonNull to response
+        }
         val payload = try {
             json.parseToJsonElement(response.body).jsonObject
         } catch (_: Exception) {
@@ -102,6 +123,9 @@ class SfApi(
             }
             if (response.status == 417) throw SfException(SfFailureKind.SIGNATURE, SIGNATURE_MESSAGE)
             if (response.status == 422) throw validationFailure(path, method, response.status)
+            if (response.status in listOf(404, 405, 501)) {
+                throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持或已变更（${response.status}）")
+            }
             throw SfException(
                 when (response.status) {
                     401 -> SfFailureKind.AUTH
@@ -153,13 +177,17 @@ class SfApi(
             }
             throw validationFailure(path, method, response.status, status.text("errorCode").toIntOrNull(), kind, reason)
         }
+        val effectiveCode = if (code in 200..299) response.status else code
+        if (effectiveCode in listOf(404, 405, 501)) {
+            throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持或已变更（$effectiveCode）")
+        }
         if (code !in 200..299 || response.status !in 200..299) {
             throw SfException(
                 if (code in 500..599) SfFailureKind.NETWORK else SfFailureKind.INVALID,
-                "菠萝包接口返回状态 ${if (code in 200..299) response.status else code}，请稍后重试"
+                "菠萝包接口返回状态 ${effectiveCode}，请稍后重试"
             )
         }
-        (payload["data"] ?: JsonNull) to response
+        return (payload["data"] ?: JsonNull) to response
     }
 
     private fun validationFailure(
@@ -380,7 +408,7 @@ class SfApi(
 
     suspend fun novelDetail(id: String): SfBookDetail {
         require(id.matches(Regex("\\d+"))) { "无效书号" }
-        val meta = request("novels/$id?expand=bigNovelCover,tags,sysTags,intro,typeName,authorName,author,point,ticket,fav")
+        val meta = request("novels/$id?expand=bigNovelCover,tags,sysTags,intro,typeName,authorName,author,authorInfo,point,ticket,fav")
             .first.jsonObject
         return SfProtocol.parseBookDetail(id, meta)
     }
@@ -489,34 +517,41 @@ class SfApi(
     suspend fun bookListNovels(listId: String, page: Int = 1, size: Int = 20): List<SfBookListEntry> =
         bookListNovelsPage(listId, page, size).entries
 
-    suspend fun sign(cookie: String): SfSignResult {
+    private fun isUnsupportedStatusError(e: SfException): Boolean =
+        e.kind == SfFailureKind.INVALID &&
+            Regex("404|405|501|暂不支持").containsMatchIn(e.message.orEmpty())
+
+    private fun requireLoginCookie(cookie: String) {
         if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+    }
+
+    suspend fun sign(cookie: String): SfSignResult {
+        requireLoginCookie(cookie)
         return try {
-            // 优先尝试移动端新签到接口 PUT user/newSign
-            val (data, _) = request("user/newSign", cookie, body = "{}", method = "PUT")
+            val (data, _) = requestWrite("user/newSign", cookie, body = "{}", method = "PUT")
             val msg = (data as? JsonObject)?.text("msg")?.ifBlank { "签到成功，已领取代券" } ?: "签到成功"
             SfSignResult(true, msg)
         } catch (e: CancellationException) {
             throw e
         } catch (e: SfException) {
-            throw e
-        } catch (e: Exception) {
             val err = e.message.orEmpty()
-            if (err.contains("已签到") || err.contains("重复") || err.contains("今天已经签到") || err.contains("明日再来")) {
+            if (e.kind == SfFailureKind.INVALID &&
+                (err.contains("已签到") || err.contains("重复") || err.contains("今天已经签到") || err.contains("明日再来"))
+            ) {
                 SfSignResult(true, err.ifBlank { "今日已完成签到，无需重复签到" })
             } else {
-                SfSignResult(false, err.ifBlank { "签到未成功，请稍后重试" })
+                throw e
             }
         }
     }
 
     suspend fun addToCloudShelf(cookie: String, novelId: String, pocketId: String = "-1"): SfCloudShelfResult {
-        if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+        requireLoginCookie(cookie)
         require(pocketId.matches(Regex("-?\\d+"))) { "无效书架分类" }
         val numId = novelId.removePrefix("sf:").toIntOrNull() ?: throw SfException(SfFailureKind.INVALID, "无效书号")
         val body = buildJsonObject { put("novelId", numId) }.toString()
         return try {
-            val (data, _) = request("pockets/$pocketId/novels", cookie, body = body, method = "POST")
+            val (data, _) = requestWrite("pockets/$pocketId/novels", cookie, body = body, method = "POST")
             embeddedShelves = embeddedShelves - pocketId
             val msg = (data as? JsonObject)?.text("msg")?.ifBlank { "已成功加入菠萝包云端书架" } ?: "已成功加入菠萝包云端书架"
             SfCloudShelfResult(SfCloudShelfAddition.ADDED, msg)
@@ -534,14 +569,318 @@ class SfApi(
     }
 
     suspend fun removeFromCloudShelf(cookie: String, novelId: String, pocketId: String): Boolean {
-        if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
+        requireLoginCookie(cookie)
         require(novelId.matches(Regex("\\d+")) && pocketId.matches(Regex("-?\\d+"))) { "无效的书号或书架分类" }
-        request("pockets/$pocketId/novels/$novelId", cookie, method = "DELETE")
+        requestWrite("pockets/$pocketId/novels/$novelId", cookie, method = "DELETE")
         embeddedShelves = embeddedShelves - pocketId
         val updatedPocket = pockets(cookie).firstOrNull { it.id == pocketId } ?: return false
         val books = updatedPocket.books ?: shelfBooks(cookie, pocketId, updatedPocket.name)
         return books.none { it.id == novelId }
     }
+
+    // region 第 3 批交互写接口（间贴 / 书评发表、回复、点赞）
+
+    suspend fun postParagraphComment(
+        cookie: String,
+        chapterId: String,
+        content: String,
+        row: Int? = null,
+        fallbackAccount: SfAccount? = null
+    ): SfParagraphComment {
+        requireLoginCookie(cookie)
+        require(chapterId.matches(Regex("\\d+"))) { "无效章节编号" }
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) throw SfException(SfFailureKind.INVALID, "请输入间贴内容")
+        val body = buildJsonObject {
+            put("content", trimmed)
+            if (row != null && row >= 0) put("row", row)
+        }.toString()
+        val (data, _) = requestWrite("chaps/0/$chapterId/tsukkomis", cookie, body = body, method = "POST")
+        return SfProtocol.parsePostedParagraphComment(
+            data = data,
+            fallbackRow = (row ?: 0).coerceAtLeast(0),
+            fallbackContent = trimmed,
+            fallbackAccount = fallbackAccount
+        )
+    }
+
+    suspend fun replyParagraphComment(
+        cookie: String,
+        commentId: String,
+        content: String,
+        fallbackAccount: SfAccount? = null
+    ): SfParagraphReply {
+        requireLoginCookie(cookie)
+        require(commentId.matches(Regex("\\d+"))) { "无效间贴编号" }
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) throw SfException(SfFailureKind.INVALID, "请输入回复内容")
+        val body = buildJsonObject { put("content", trimmed) }.toString()
+        val (data, _) = requestWrite("tsukkomis/$commentId/replys", cookie, body = body, method = "POST")
+        return SfProtocol.parsePostedParagraphReply(
+            data = data,
+            fallbackContent = trimmed,
+            fallbackAccount = fallbackAccount
+        )
+    }
+
+    suspend fun likeParagraphComment(cookie: String, commentId: String): Int? {
+        requireLoginCookie(cookie)
+        require(commentId.matches(Regex("\\d+"))) { "无效间贴编号" }
+        val (data, _) = requestWrite("tsukkomis/$commentId/favs", cookie, body = "{}", method = "POST")
+        return SfProtocol.parseLikeCount(data)
+    }
+
+    suspend fun postNovelComment(
+        cookie: String,
+        novelId: String,
+        content: String,
+        fallbackAccount: SfAccount? = null
+    ): SfComment {
+        requireLoginCookie(cookie)
+        val numId = novelId.removePrefix("sf:")
+        require(numId.matches(Regex("\\d+"))) { "无效书号" }
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) throw SfException(SfFailureKind.INVALID, "请输入书评内容")
+        val body = buildJsonObject { put("content", trimmed) }.toString()
+        val (data, _) = requestWrite("novels/$numId/Cmts", cookie, body = body, method = "POST")
+        return SfProtocol.parsePostedNovelComment(
+            data = data,
+            fallbackContent = trimmed,
+            fallbackAccount = fallbackAccount
+        )
+    }
+
+    suspend fun likeNovelComment(cookie: String, commentId: String): Int? {
+        requireLoginCookie(cookie)
+        require(commentId.matches(Regex("\\d+"))) { "无效书评编号" }
+        val (data, _) = requestWrite("cmts/$commentId/favs", cookie, body = "{}", method = "POST")
+        return SfProtocol.parseLikeCount(data)
+    }
+
+    // endregion
+
+    // region 第 3 批账号实用面板协议接口（已购、代券、签到日历/任务、云端书架分组、足迹、作者关注与动态）
+
+    suspend fun purchasedNovels(cookie: String, page: Int = 1, size: Int = 20): List<SfPurchasedBook> {
+        requireLoginCookie(cookie)
+        require(page > 0 && size in 1..50)
+        val p0 = page - 1
+        return try {
+            val data = request(
+                "user/buyNovels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro,authorName",
+                cookie
+            ).first
+            SfProtocol.parsePurchasedBooks(data)
+        } catch (e: SfException) {
+            if (isUnsupportedStatusError(e)) {
+                throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持直接拉取已购书籍清单，可前往「我的书架」或官方 App 查看")
+            }
+            throw e
+        }
+    }
+
+    suspend fun coupons(
+        cookie: String,
+        page: Int = 1,
+        size: Int = 50,
+        totalFallback: Int = 0,
+        nowMs: Long = System.currentTimeMillis()
+    ): SfCouponSummary {
+        requireLoginCookie(cookie)
+        require(page > 0 && size in 1..100)
+        val p0 = page - 1
+        return try {
+            val data = request("user/coupons?page=$p0&size=$size", cookie).first
+            SfProtocol.parseCoupons(data, totalFallback = totalFallback, nowMs = nowMs)
+        } catch (e: SfException) {
+            if (isUnsupportedStatusError(e)) {
+                SfCouponSummary(
+                    items = emptyList(),
+                    totalCoupons = totalFallback,
+                    detailsSupported = false,
+                    fallbackMessage = "当前平台接口未开放代券逐张明细，仅展示账号代券总额（$totalFallback）"
+                )
+            } else {
+                throw e
+            }
+        }
+    }
+
+    suspend fun signCalendar(cookie: String): SfSignCalendarState {
+        requireLoginCookie(cookie)
+        return try {
+            SfProtocol.parseSignCalendar(request("user/newSign", cookie).first)
+        } catch (e: SfException) {
+            if (!isUnsupportedStatusError(e)) throw e
+            try {
+                SfProtocol.parseSignCalendar(request("user/signInfo", cookie).first)
+            } catch (fallbackError: SfException) {
+                if (isUnsupportedStatusError(fallbackError)) {
+                    SfSignCalendarState(
+                        supported = false,
+                        fallbackMessage = "当前账号接口暂不支持签到日历详情，可直接点击下方按钮完成今日签到"
+                    )
+                } else {
+                    throw fallbackError
+                }
+            }
+        }
+    }
+
+    suspend fun dailyTasks(cookie: String): List<SfDailyTask> {
+        requireLoginCookie(cookie)
+        return try {
+            SfProtocol.parseDailyTasks(request("user/tasks", cookie).first)
+        } catch (e: SfException) {
+            if (isUnsupportedStatusError(e)) {
+                throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持拉取每日任务列表，请前往官方 App 查看")
+            }
+            throw e
+        }
+    }
+
+    suspend fun claimTask(cookie: String, taskId: String): SfTaskClaimResult {
+        requireLoginCookie(cookie)
+        require(taskId.matches(Regex("^[A-Za-z0-9_-]+$"))) { "无效任务编号" }
+        val (data, _) = requestWrite("user/tasks/$taskId", cookie, body = "{}", method = "PUT")
+        return SfProtocol.parseTaskClaimResult(data)
+    }
+
+    suspend fun createCloudShelf(cookie: String, name: String): SfCloudShelf {
+        requireLoginCookie(cookie)
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) throw SfException(SfFailureKind.INVALID, "请输入书架分组名称")
+        if (trimmed.length > 24) throw SfException(SfFailureKind.INVALID, "书架分组名称不能超过 24 个字")
+        val body = buildJsonObject { put("name", trimmed) }.toString()
+        val (data, _) = requestWrite("user/Pockets", cookie, body = body, method = "POST")
+        clearShelfCache()
+        val obj = data as? JsonObject
+        val id = obj?.text("pocketId")?.ifBlank { obj.text("id") }?.takeIf { it.matches(Regex("-?\\d+")) }.orEmpty()
+        val resolvedName = obj?.text("name")?.ifBlank { null } ?: trimmed
+        return SfCloudShelf(id = id, name = resolvedName, containsBook = false, isDefault = false)
+    }
+
+    suspend fun renameCloudShelf(cookie: String, pocketId: String, name: String): SfCloudShelf {
+        requireLoginCookie(cookie)
+        require(pocketId.matches(Regex("-?\\d+"))) { "无效书架分组" }
+        if (pocketId == "-1") throw SfException(SfFailureKind.INVALID, "默认书架不支持重命名")
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) throw SfException(SfFailureKind.INVALID, "请输入新的分组名称")
+        if (trimmed.length > 24) throw SfException(SfFailureKind.INVALID, "书架分组名称不能超过 24 个字")
+        val body = buildJsonObject { put("name", trimmed) }.toString()
+        val (data, _) = requestWrite("pockets/$pocketId", cookie, body = body, method = "PUT")
+        clearShelfCache()
+        val obj = data as? JsonObject
+        val resolvedName = obj?.text("name")?.ifBlank { null } ?: trimmed
+        return SfCloudShelf(id = pocketId, name = resolvedName, containsBook = null, isDefault = false)
+    }
+
+    suspend fun moveBookBetweenCloudShelves(
+        cookie: String,
+        novelId: String,
+        fromPocketId: String,
+        toPocketId: String
+    ): SfCloudShelfResult {
+        requireLoginCookie(cookie)
+        val numId = novelId.removePrefix("sf:").toIntOrNull() ?: throw SfException(SfFailureKind.INVALID, "无效书号")
+        require(fromPocketId.matches(Regex("-?\\d+")) && toPocketId.matches(Regex("-?\\d+"))) { "无效书架分组" }
+        if (fromPocketId == toPocketId) {
+            return SfCloudShelfResult(SfCloudShelfAddition.ALREADY_PRESENT, "该书已在当前分组")
+        }
+        val addBody = buildJsonObject { put("novelId", numId) }.toString()
+        return guard.requestWrite("pockets/$toPocketId/novels") {
+            try {
+                executeHttp("pockets/$toPocketId/novels", cookie, body = addBody, method = "POST")
+            } catch (e: SfException) {
+                val err = e.message.orEmpty()
+                if (!(e.kind == SfFailureKind.INVALID && duplicateShelfBook.containsMatchIn(err))) {
+                    throw e
+                }
+            }
+            executeHttp("pockets/$fromPocketId/novels/$numId", cookie, body = null, method = "DELETE")
+            embeddedShelves = embeddedShelves - fromPocketId - toPocketId
+            SfCloudShelfResult(SfCloudShelfAddition.ADDED, "已移动至目标书架分组")
+        }
+    }
+
+    suspend fun readingHistory(cookie: String, page: Int = 1, size: Int = 20): List<SfReadingFootprint> {
+        requireLoginCookie(cookie)
+        require(page > 0 && size in 1..50)
+        val p0 = page - 1
+        return try {
+            val data = request(
+                "user/readingHistory?page=$p0&size=$size&expand=novel,bigNovelCover,lastReadChapter",
+                cookie
+            ).first
+            SfProtocol.parseReadingFootprints(data)
+        } catch (e: SfException) {
+            if (!isUnsupportedStatusError(e)) throw e
+            try {
+                val fallback = request(
+                    "user/readHistory?page=$p0&size=$size&expand=novel,bigNovelCover,lastReadChapter",
+                    cookie
+                ).first
+                SfProtocol.parseReadingFootprints(fallback)
+            } catch (fallbackError: SfException) {
+                if (isUnsupportedStatusError(fallbackError)) {
+                    throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持拉取云端阅读足迹，可参考本机「继续阅读」")
+                }
+                throw fallbackError
+            }
+        }
+    }
+
+    suspend fun authorDynamics(
+        authorAccountId: String,
+        page: Int = 1,
+        size: Int = 20,
+        cookie: String = ""
+    ): List<SfAuthorDynamic> {
+        require(authorAccountId.matches(Regex("\\d+")) && page > 0 && size in 1..50) { "无效作者账号编号" }
+        val p0 = page - 1
+        return try {
+            val data = request("users/$authorAccountId/dynamics?page=$p0&size=$size&expand=novel", cookie).first
+            SfProtocol.parseAuthorDynamics(data)
+        } catch (e: SfException) {
+            if (isUnsupportedStatusError(e)) {
+                throw SfException(SfFailureKind.INVALID, "该作者动态接口暂不可用（${e.message.orEmpty()}）")
+            }
+            throw e
+        }
+    }
+
+    suspend fun authorFollowState(cookie: String, authorAccountId: String): Boolean? {
+        if (cookie.isBlank() || !authorAccountId.matches(Regex("\\d+"))) return null
+        return try {
+            val data = request("users/$authorAccountId?expand=isAttention", cookie).first
+            SfProtocol.parseFollowState(data)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SfException) {
+            null
+        }
+    }
+
+    suspend fun setAuthorFollow(
+        cookie: String,
+        authorAccountId: String,
+        follow: Boolean
+    ): SfFollowResult {
+        requireLoginCookie(cookie)
+        require(authorAccountId.matches(Regex("\\d+"))) { "缺少有效作者账号 ID，无法执行关注操作" }
+        return if (follow) {
+            val body = buildJsonObject {
+                put("accountId", authorAccountId.toLongOrNull() ?: 0L)
+            }.toString()
+            requestWrite("user/follows", cookie, body = body, method = "POST")
+            SfFollowResult(followed = true, message = "已关注作者")
+        } else {
+            requestWrite("user/follows/$authorAccountId", cookie, body = null, method = "DELETE")
+            SfFollowResult(followed = false, message = "已取消关注")
+        }
+    }
+
+    // endregion
 
     suspend fun novelComments(
         novelId: String,

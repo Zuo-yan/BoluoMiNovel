@@ -8,13 +8,19 @@ import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.db.BookSourceType
 import com.novelai.assistant.data.db.BookmarkEntity
 import com.novelai.assistant.data.db.ChapterEntity
+import com.novelai.assistant.data.network.AiClientFactory
+import com.novelai.assistant.data.network.StreamEvent
 import com.novelai.assistant.data.prefs.AppThemeMode
 import com.novelai.assistant.data.prefs.PageMode
 import com.novelai.assistant.data.prefs.ReaderBgTheme
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
 import com.novelai.assistant.data.prefs.ReadingSettings
 import com.novelai.assistant.data.prefs.SortDirection
+import com.novelai.assistant.data.repository.AiConfigRepository
+import com.novelai.assistant.data.repository.ApiProviderConfig
 import com.novelai.assistant.data.repository.BookRepository
+import com.novelai.assistant.data.repository.TaskScene
+import com.novelai.assistant.data.repository.UsageRepository
 import com.novelai.assistant.data.sf.BookExportFormat
 import com.novelai.assistant.data.sf.SfAccount
 import com.novelai.assistant.data.sf.SfException
@@ -26,6 +32,7 @@ import com.novelai.assistant.data.tts.TtsPlayer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +46,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 
@@ -50,12 +58,21 @@ class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val readingPreferencesRepository: ReadingPreferencesRepository,
     private val sfSessionRepository: SfSessionRepository,
-    private val ttsPlayer: TtsPlayer
+    private val ttsPlayer: TtsPlayer,
+    private val aiConfigRepository: AiConfigRepository,
+    private val aiClientFactory: AiClientFactory,
+    private val usageRepository: UsageRepository
 ) : ViewModel() {
 
     val sfAccount: StateFlow<SfAccount?> = sfSessionRepository.account
     val sfWealth: StateFlow<SfWealth?> = sfSessionRepository.wealth
     val sfSafety = sfSessionRepository.safety
+    val sfLoggedIn: StateFlow<Boolean> = combine(
+        sfAccount,
+        sfSessionRepository.sessionExpired
+    ) { account, _ ->
+        sfSessionRepository.hasSession || account != null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), sfSessionRepository.hasSession)
     private val _sfLoginPending = MutableStateFlow(false)
     val sfLoginPending = _sfLoginPending.asStateFlow()
 
@@ -131,6 +148,21 @@ class ReaderViewModel @Inject constructor(
         },
         fetchReplies = { commentId ->
             bookRepository.remoteParagraphReplies(commentId)
+        },
+        postComment = { chapterId, content, row ->
+            sfSessionRepository.postParagraphComment(chapterId, content, row)
+        },
+        replyComment = { commentId, content ->
+            sfSessionRepository.replyParagraphComment(commentId, content)
+        },
+        likeComment = { commentId ->
+            sfSessionRepository.likeParagraphComment(commentId)
+        },
+        isLoggedIn = { sfSessionRepository.hasSession },
+        safetyState = { sfSessionRepository.safety.value },
+        writeCooldownRemainingMillis = { sfSessionRepository.writeCooldownRemainingMillis() },
+        generateAiReplies = { paragraph, chapterTitle, replyToContent ->
+            generateTsukkomiAiSuggestions(paragraph, chapterTitle, replyToContent)
         }
     )
     val paragraphComments: StateFlow<List<SfParagraphComment>> = tsukkomi.comments
@@ -144,8 +176,83 @@ class ReaderViewModel @Inject constructor(
     val paragraphCommentCounts: StateFlow<Map<Int, Int>> = tsukkomi.commentCounts
     val expandedParagraphReplies: StateFlow<Set<String>> = tsukkomi.expandedReplies
     val replyThreads: StateFlow<Map<String, ReplyThread>> = tsukkomi.replyThreads
+    val paragraphCommentDraft: StateFlow<String> = tsukkomi.commentDraft
+    val postingParagraphComment: StateFlow<Boolean> = tsukkomi.postingComment
+    val paragraphReplyDrafts: StateFlow<Map<String, String>> = tsukkomi.replyDrafts
+    val postingParagraphReplyIds: StateFlow<Set<String>> = tsukkomi.postingReplyIds
+    val likingParagraphCommentIds: StateFlow<Set<String>> = tsukkomi.likingCommentIds
+    val likedParagraphCommentIds: StateFlow<Set<String>> = tsukkomi.likedCommentIds
+    val tsukkomiCooldownSeconds: StateFlow<Int> = tsukkomi.cooldownSeconds
+    val tsukkomiInteractionError: StateFlow<String?> = tsukkomi.interactionError
+    val tsukkomiInteractionNotice: StateFlow<String?> = tsukkomi.interactionNotice
+    val tsukkomiRequiresLogin: StateFlow<Boolean> = tsukkomi.interactionRequiresLogin
+    val tsukkomiAiSuggestions: StateFlow<List<String>> = tsukkomi.aiSuggestions
+    val tsukkomiAiGenerating: StateFlow<Boolean> = tsukkomi.aiGenerating
+    val tsukkomiAiError: StateFlow<String?> = tsukkomi.aiError
+    val tsukkomiAiTargetCommentId: StateFlow<String?> = tsukkomi.aiTargetCommentId
 
     fun loadReplies(id: String) = tsukkomi.loadReplies(id)
+
+    private fun resolveCompanionAiTarget(): Pair<ApiProviderConfig, String>? {
+        val candidates = listOfNotNull(
+            aiConfigRepository.resolveActive(TaskScene.COMPANION),
+            aiConfigRepository.resolveActive(TaskScene.CONTINUATION)
+        )
+        return candidates.firstNotNullOfOrNull { (provider, routedModel) ->
+            val model = routedModel.ifBlank { provider.selectedModel }.trim()
+            if (model.isNotBlank()) provider to model else null
+        }
+    }
+
+    private suspend fun generateTsukkomiAiSuggestions(
+        paragraph: String,
+        chapterTitle: String,
+        replyToContent: String?
+    ): List<String> {
+        val target = resolveCompanionAiTarget()
+            ?: error("尚未配置可用 AI 模型。请前往「设置 → 模型与 API」添加并启用服务商（伴读/续写场景）")
+        val (provider, model) = target
+        val effectiveProvider = provider.copy(selectedModel = model)
+        val messages = TsukkomiAiReplyHelper.buildPromptMessages(
+            paragraph = paragraph,
+            chapterTitle = chapterTitle,
+            replyToContent = replyToContent
+        )
+        val raw = StringBuilder()
+        var streamError: String? = null
+        var promptTokens = 0L
+        var completionTokens = 0L
+        try {
+            aiClientFactory.clientFor(effectiveProvider.kind)
+                .streamChat(
+                    config = effectiveProvider,
+                    messages = messages,
+                    maxTokens = minOf(effectiveProvider.maxTokens.takeIf { it > 0 } ?: 320, 480),
+                    temperature = 0.8f
+                )
+                .collect { event ->
+                    when (event) {
+                        is StreamEvent.Delta -> raw.append(event.text)
+                        is StreamEvent.Usage -> {
+                            promptTokens = maxOf(promptTokens, event.promptTokens)
+                            completionTokens = maxOf(completionTokens, event.completionTokens)
+                        }
+                        is StreamEvent.Error -> {
+                            streamError = event.message.ifBlank { "AI 神评流式响应中断" }
+                        }
+                        is StreamEvent.Done -> Unit
+                    }
+                }
+        } finally {
+            if (promptTokens > 0L || completionTokens > 0L) {
+                withContext(NonCancellable) {
+                    runCatching { usageRepository.add(promptTokens, completionTokens) }
+                }
+            }
+        }
+        if (streamError != null) error(streamError!!)
+        return TsukkomiAiReplyHelper.parseSuggestions(raw.toString())
+    }
 
     // 目录树（分支缩进）
     val tocDirection = readingPreferencesRepository.tocDirection
@@ -175,12 +282,21 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 sfSessionRepository.login(username, password)
-                if (currentChapter.value?.id == chapterId) retryChapter()
+                tsukkomi.clearInteractionMessages()
+                _exportMessage.value = "菠萝包账号已登录"
+                if (currentChapter.value?.id == chapterId &&
+                    (_chapterError.value != null || currentChapter.value?.content.isNullOrBlank())
+                ) {
+                    retryChapter()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                val msg = (e as? SfException)?.message ?: "登录失败，请重试"
                 if (currentChapter.value?.id == chapterId && _chapterFailureKind.value == SfFailureKind.AUTH) {
-                    _chapterError.value = (e as? SfException)?.message ?: "登录失败，请重试"
+                    _chapterError.value = msg
+                } else {
+                    _exportMessage.value = msg
                 }
             } finally {
                 _sfLoginPending.value = false
@@ -608,6 +724,32 @@ class ReaderViewModel @Inject constructor(
     fun closeParagraphComments() {
         tsukkomi.close()
     }
+
+    fun updateParagraphCommentDraft(text: String) = tsukkomi.updateCommentDraft(text)
+
+    fun submitParagraphComment() = tsukkomi.submitComment(currentChapter.value)
+
+    fun updateParagraphReplyDraft(commentId: String, text: String) =
+        tsukkomi.updateReplyDraft(commentId, text)
+
+    fun submitParagraphReply(commentId: String) = tsukkomi.submitReply(commentId)
+
+    fun likeParagraphComment(commentId: String) = tsukkomi.toggleLikeComment(commentId)
+
+    fun requestAiCommentSuggestions(replyToCommentId: String? = null) {
+        tsukkomi.requestAiSuggestions(
+            chapterTitle = currentChapter.value?.title.orEmpty(),
+            replyToCommentId = replyToCommentId
+        )
+    }
+
+    fun applyAiCommentSuggestion(suggestion: String, targetCommentId: String? = null) {
+        tsukkomi.applyAiSuggestion(suggestion, targetCommentId)
+    }
+
+    fun clearAiCommentSuggestions() = tsukkomi.clearAiSuggestions()
+
+    fun clearTsukkomiMessages() = tsukkomi.clearInteractionMessages()
 
     fun playFromQuotedParagraph() {
         val idx = _quotedParaIndex.value ?: 0

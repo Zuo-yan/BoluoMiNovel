@@ -1,5 +1,7 @@
 package com.novelai.assistant.ui.discover
 
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
@@ -40,12 +44,17 @@ import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,7 +81,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.novelai.assistant.data.db.BookEntity
 import com.novelai.assistant.data.sf.SfBookDetail
 import com.novelai.assistant.data.sf.SfComment
+import com.novelai.assistant.data.sf.SfOfficialAppLauncher
 import com.novelai.assistant.data.sf.SfReviewKind
+import com.novelai.assistant.data.sf.SfSafetyState
 import com.novelai.assistant.ui.components.AdaptiveCenteredContainer
 import com.novelai.assistant.ui.components.AdaptiveTwoPane
 import com.novelai.assistant.ui.components.AsyncCover
@@ -120,14 +132,41 @@ fun SfBookDetailScreen(
     val chapters by viewModel.chapters.collectAsStateWithLifecycle()
     val cloudMsg by viewModel.cloudShelfMsg.collectAsStateWithLifecycle()
     val cloudShelf by viewModel.cloudShelf.collectAsStateWithLifecycle()
+    val sfLoggedIn by viewModel.sfLoggedIn.collectAsStateWithLifecycle()
+    val sfSafety by viewModel.sfSafety.collectAsStateWithLifecycle()
+    val sfLoginPending by viewModel.sfLoginPending.collectAsStateWithLifecycle()
+    val reviewDraft by viewModel.reviewDraft.collectAsStateWithLifecycle()
+    val postingReview by viewModel.postingReview.collectAsStateWithLifecycle()
+    val reviewCooldownSeconds by viewModel.reviewCooldownSeconds.collectAsStateWithLifecycle()
+    val reviewActionError by viewModel.reviewActionError.collectAsStateWithLifecycle()
+    val reviewActionNotice by viewModel.reviewActionNotice.collectAsStateWithLifecycle()
+    val reviewRequiresLogin by viewModel.reviewRequiresLogin.collectAsStateWithLifecycle()
+    val likingReviewIds by viewModel.likingReviewIds.collectAsStateWithLifecycle()
+    val likedReviewIds by viewModel.likedReviewIds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showCloudShelf by remember(bookId) { mutableStateOf(false) }
+    var showSfLogin by remember(bookId) { mutableStateOf(false) }
+    val context = LocalContext.current
 
     LaunchedEffect(cloudMsg) {
         cloudMsg?.let {
             showCloudShelf = false
             snackbarHostState.showSnackbar(it)
             viewModel.clearCloudShelfMsg()
+        }
+    }
+
+    LaunchedEffect(reviewActionNotice) {
+        reviewActionNotice?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.clearReviewActionNotice()
+        }
+    }
+
+    val openOfficialVerification = {
+        val launched = SfOfficialAppLauncher.launchOfficialApp(context)
+        if (!launched && !SfOfficialAppLauncher.openOfficialNovelWeb(context, bookId)) {
+            Toast.makeText(context, "未检测到官方菠萝包 App，请手动前往官方完成安全验证", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -386,7 +425,22 @@ fun SfBookDetailScreen(
                                                 onLoadMore = { viewModel.loadMoreComments() },
                                                 reviewAiState = reviewAiState,
                                                 onStartReviewAi = { viewModel.generateReviewAiSummary(bookId) },
-                                                onCancelReviewAi = { viewModel.cancelReviewAiSummary() }
+                                                onCancelReviewAi = { viewModel.cancelReviewAiSummary() },
+                                                isLoggedIn = sfLoggedIn,
+                                                safety = sfSafety,
+                                                reviewDraft = reviewDraft,
+                                                postingReview = postingReview,
+                                                cooldownSeconds = reviewCooldownSeconds,
+                                                actionError = reviewActionError,
+                                                requiresLogin = reviewRequiresLogin,
+                                                likingReviewIds = likingReviewIds,
+                                                likedReviewIds = likedReviewIds,
+                                                onReviewDraftChange = viewModel::updateReviewDraft,
+                                                onSubmitReview = { viewModel.submitShortReview(bookId) },
+                                                onLikeReview = viewModel::likeReview,
+                                                onRequestLogin = { showSfLogin = true },
+                                                onOpenOfficialVerification = openOfficialVerification,
+                                                onDismissActionError = viewModel::clearReviewActionError
                                             )
                                         }
                                     }
@@ -485,7 +539,22 @@ fun SfBookDetailScreen(
                                         onLoadMore = { viewModel.loadMoreComments() },
                                         reviewAiState = reviewAiState,
                                         onStartReviewAi = { viewModel.generateReviewAiSummary(bookId) },
-                                        onCancelReviewAi = { viewModel.cancelReviewAiSummary() }
+                                        onCancelReviewAi = { viewModel.cancelReviewAiSummary() },
+                                        isLoggedIn = sfLoggedIn,
+                                        safety = sfSafety,
+                                        reviewDraft = reviewDraft,
+                                        postingReview = postingReview,
+                                        cooldownSeconds = reviewCooldownSeconds,
+                                        actionError = reviewActionError,
+                                        requiresLogin = reviewRequiresLogin,
+                                        likingReviewIds = likingReviewIds,
+                                        likedReviewIds = likedReviewIds,
+                                        onReviewDraftChange = viewModel::updateReviewDraft,
+                                        onSubmitReview = { viewModel.submitShortReview(bookId) },
+                                        onLikeReview = viewModel::likeReview,
+                                        onRequestLogin = { showSfLogin = true },
+                                        onOpenOfficialVerification = openOfficialVerification,
+                                        onDismissActionError = viewModel::clearReviewActionError
                                     )
                                 }
                             }
@@ -521,6 +590,18 @@ fun SfBookDetailScreen(
             currentChapterIndex = localBook?.currentReadingChapterIndex ?: 0,
             onDismiss = { showTools = false }
         )
+    }
+
+    if (showSfLogin) {
+        SfLoginDialog(
+            onDismiss = { showSfLogin = false },
+            protection = sfSafety
+        ) { username, password ->
+            if (!sfLoginPending) {
+                showSfLogin = false
+                viewModel.loginSf(username, password)
+            }
+        }
     }
 }
 
@@ -879,13 +960,30 @@ private fun SfBookCommentsSection(
     onLoadMore: () -> Unit,
     reviewAiState: SfReviewAiUiState = SfReviewAiUiState.Idle,
     onStartReviewAi: () -> Unit = {},
-    onCancelReviewAi: () -> Unit = {}
+    onCancelReviewAi: () -> Unit = {},
+    isLoggedIn: Boolean = false,
+    safety: SfSafetyState = SfSafetyState(),
+    reviewDraft: String = "",
+    postingReview: Boolean = false,
+    cooldownSeconds: Int = 0,
+    actionError: String? = null,
+    requiresLogin: Boolean = false,
+    likingReviewIds: Set<String> = emptySet(),
+    likedReviewIds: Set<String> = emptySet(),
+    onReviewDraftChange: (String) -> Unit = {},
+    onSubmitReview: () -> Unit = {},
+    onLikeReview: (String) -> Unit = {},
+    onRequestLogin: () -> Unit = {},
+    onOpenOfficialVerification: () -> Unit = {},
+    onDismissActionError: () -> Unit = {}
 ) {
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val primaryText = if (isDark) NovelColors.GlassOnDarkText else NovelColors.GlassOnLightText
     val secondaryText = MaterialTheme.colorScheme.onSurfaceVariant
     val accentText = MaterialTheme.colorScheme.primary
     val itemBg = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    val safetyBlocked = safety.blocked
 
     GlassSectionCard(
         title = "读者书评" + if (comments.isNotEmpty()) " (${comments.size}${if (hasMore) "+" else ""})" else "",
@@ -900,6 +998,159 @@ private fun SfBookCommentsSection(
                         filled = reviewKind == kind,
                         modifier = Modifier.weight(1f)
                     )
+                }
+            }
+            if (reviewKind == SfReviewKind.SHORT) {
+                when {
+                    !isLoggedIn -> {
+                        Surface(
+                            color = accentText.copy(alpha = if (isDark) 0.14f else 0.08f),
+                            border = BorderStroke(0.6.dp, accentText.copy(alpha = 0.28f)),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "登录菠萝包账号后可写短评和点赞书评",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = primaryText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onRequestLogin,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text("去登录", color = accentText, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                    safetyBlocked -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.45f else 0.70f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = safety.message.ifBlank { "账号触发安全限制，请先前往官方完成验证后再写短评" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = onOpenOfficialVerification,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("官方验证", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(itemBg)
+                                .border(0.6.dp, cardBorder, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = reviewDraft,
+                                onValueChange = onReviewDraftChange,
+                                enabled = !postingReview,
+                                label = { Text("写短评") },
+                                placeholder = { Text("分享你对这部作品的真实看法…", style = MaterialTheme.typography.bodySmall) },
+                                textStyle = MaterialTheme.typography.bodySmall,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = primaryText,
+                                    unfocusedTextColor = primaryText,
+                                    focusedBorderColor = accentText,
+                                    unfocusedBorderColor = cardBorder
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (cooldownSeconds > 0) "冷却保护中，${cooldownSeconds} 秒后可再次发送" else "支持直接发送至菠萝包短评区",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = secondaryText,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                GlassCapsuleButton(
+                                    text = when {
+                                        postingReview -> "发送中"
+                                        cooldownSeconds > 0 -> "${cooldownSeconds}s"
+                                        else -> "发送短评"
+                                    },
+                                    icon = if (!postingReview && cooldownSeconds == 0) Icons.AutoMirrored.Rounded.Send else null,
+                                    onClick = onSubmitReview,
+                                    filled = true,
+                                    enabled = !postingReview && cooldownSeconds == 0 && reviewDraft.isNotBlank(),
+                                    height = 36.dp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (actionError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.45f else 0.70f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = actionError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (requiresLogin) {
+                            TextButton(
+                                onClick = onRequestLogin,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                            ) {
+                                Text("登录", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        IconButton(
+                            onClick = onDismissActionError,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭提示",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
                 }
             }
             if (reviewKind == SfReviewKind.LONG || reviewAiState !is SfReviewAiUiState.Idle) {
@@ -921,6 +1172,8 @@ private fun SfBookCommentsSection(
             }
             if (comments.isNotEmpty()) {
                 comments.forEach { c ->
+                    val isLiked = c.id in likedReviewIds
+                    val isLiking = c.id in likingReviewIds
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -960,20 +1213,54 @@ private fun SfBookCommentsSection(
                             )
                         }
                         SfReviewBody(c, reviewKind, primaryText)
-                        if (c.favCount > 0 || c.replyNum > 0 || c.isStick) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (c.isStick) {
+                                Text("置顶", style = MaterialTheme.typography.labelSmall, color = accentText)
+                            }
+                            val likeColor = if (isLiked) accentText else secondaryText
+                            val likeEnabled = !isLiking && (!isLoggedIn || (!safetyBlocked && !isLiked && cooldownSeconds == 0))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (isLiked) accentText.copy(alpha = if (isDark) 0.22f else 0.12f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable(enabled = likeEnabled) {
+                                        if (!isLoggedIn) onRequestLogin()
+                                        else onLikeReview(c.id)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                if (c.isStick) {
-                                    Text("置顶", style = MaterialTheme.typography.labelSmall, color = accentText)
+                                if (isLiking) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = accentText
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                                        contentDescription = "点赞书评",
+                                        tint = likeColor,
+                                        modifier = Modifier.size(14.dp)
+                                    )
                                 }
-                                if (c.favCount > 0) {
-                                    Text("有用 ${c.favCount}", style = MaterialTheme.typography.labelSmall, color = secondaryText)
-                                }
-                                if (c.replyNum > 0) {
-                                    Text("回复 ${c.replyNum}", style = MaterialTheme.typography.labelSmall, color = secondaryText)
-                                }
+                                Text(
+                                    text = if (c.favCount > 0) "有用 ${c.favCount}" else "有用",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isLiked) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = likeColor
+                                )
+                            }
+                            if (c.replyNum > 0) {
+                                Text("回复 ${c.replyNum}", style = MaterialTheme.typography.labelSmall, color = secondaryText)
                             }
                         }
                     }

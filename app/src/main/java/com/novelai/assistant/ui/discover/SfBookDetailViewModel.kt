@@ -14,6 +14,8 @@ import com.novelai.assistant.data.sf.SfBookDetail
 import com.novelai.assistant.data.sf.SfCloudShelf
 import com.novelai.assistant.data.sf.SfComment
 import com.novelai.assistant.data.sf.SfDownloadManager
+import com.novelai.assistant.data.sf.SfException
+import com.novelai.assistant.data.sf.SfFailureKind
 import com.novelai.assistant.data.sf.SfLibraryRepository
 import com.novelai.assistant.data.sf.SfReviewKind
 import com.novelai.assistant.data.sf.SfSearchResult
@@ -27,12 +29,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -42,7 +48,20 @@ internal fun mergeSfComments(
     nextPage: List<SfComment>
 ): List<SfComment> = (existing + nextPage).distinctBy { it.id }
 
+internal fun applyReviewLikeCount(
+    items: List<SfComment>,
+    commentId: String,
+    serverCount: Int?
+): List<SfComment> = items.map { item ->
+    if (item.id == commentId) {
+        item.copy(favCount = serverCount?.coerceAtLeast(0) ?: (item.favCount + 1))
+    } else {
+        item
+    }
+}
+
 internal const val SF_COMMENTS_PAGE_SIZE = 20
+internal const val SF_REVIEW_WRITE_COOLDOWN_MS = 3_000L
 
 internal fun resolveReviewAiMaxTokens(configured: Int): Int =
     if (configured > 0) minOf(configured, 1536) else 1536
@@ -85,6 +104,17 @@ class SfBookDetailViewModel @Inject constructor(
     fun clearCloudShelfMsg() { _cloudShelfMsg.value = null }
 
     // 评论状态
+    val sfSafety = session.safety
+    val sfLoggedIn: StateFlow<Boolean> = combine(
+        session.account,
+        session.sessionExpired
+    ) { account, _ ->
+        session.hasSession || account != null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), session.hasSession)
+
+    private val _sfLoginPending = MutableStateFlow(false)
+    val sfLoginPending = _sfLoginPending.asStateFlow()
+
     val comments = MutableStateFlow<List<SfComment>>(emptyList())
     private val _reviewKind = MutableStateFlow(SfReviewKind.SHORT)
     val reviewKind = _reviewKind.asStateFlow()
@@ -99,6 +129,26 @@ class SfBookDetailViewModel @Inject constructor(
     private var cachedReviewBookId: String? = null
     private var cachedShortReviews: List<SfComment> = emptyList()
     private var cachedLongReviews: List<SfComment> = emptyList()
+
+    // 短评发表与书评点赞互动状态
+    private val _reviewDraft = MutableStateFlow("")
+    val reviewDraft = _reviewDraft.asStateFlow()
+    private val _postingReview = MutableStateFlow(false)
+    val postingReview = _postingReview.asStateFlow()
+    private val _reviewCooldownSeconds = MutableStateFlow(0)
+    val reviewCooldownSeconds = _reviewCooldownSeconds.asStateFlow()
+    private val _reviewActionError = MutableStateFlow<String?>(null)
+    val reviewActionError = _reviewActionError.asStateFlow()
+    private val _reviewActionNotice = MutableStateFlow<String?>(null)
+    val reviewActionNotice = _reviewActionNotice.asStateFlow()
+    private val _reviewRequiresLogin = MutableStateFlow(false)
+    val reviewRequiresLogin = _reviewRequiresLogin.asStateFlow()
+    private val _likingReviewIds = MutableStateFlow<Set<String>>(emptySet())
+    val likingReviewIds = _likingReviewIds.asStateFlow()
+    private val _likedReviewIds = MutableStateFlow<Set<String>>(emptySet())
+    val likedReviewIds = _likedReviewIds.asStateFlow()
+    private var reviewCooldownJob: Job? = null
+    private var reviewCooldownUntilMs: Long = 0L
 
     // 长书评 AI 无剧透排雷状态
     private val _reviewAiState = MutableStateFlow<SfReviewAiUiState>(SfReviewAiUiState.Idle)
@@ -150,7 +200,14 @@ class SfBookDetailViewModel @Inject constructor(
             reviewAiJob?.cancel()
             reviewAiJob = null
             _reviewAiState.value = SfReviewAiUiState.Idle
+            _reviewDraft.value = ""
+            _reviewActionError.value = null
+            _reviewActionNotice.value = null
+            _reviewRequiresLogin.value = false
+            _likingReviewIds.value = emptySet()
+            _likedReviewIds.value = emptySet()
         }
+        syncReviewCooldownFromGuard()
         detailJob?.cancel()
         _isDetailLoading.value = true
         _detailError.value = null
@@ -330,6 +387,208 @@ class SfBookDetailViewModel @Inject constructor(
             cachedLongReviews = items
         } else {
             cachedShortReviews = items
+        }
+    }
+
+    fun updateReviewDraft(text: String) {
+        _reviewDraft.value = text
+        if (_reviewActionError.value != null) _reviewActionError.value = null
+    }
+
+    fun clearReviewActionError() {
+        _reviewActionError.value = null
+        _reviewRequiresLogin.value = false
+    }
+
+    fun clearReviewActionNotice() {
+        _reviewActionNotice.value = null
+    }
+
+    fun loginSf(username: String, password: String) {
+        if (_sfLoginPending.value) return
+        _sfLoginPending.value = true
+        clearReviewActionError()
+        viewModelScope.launch {
+            try {
+                session.login(username, password)
+                _reviewActionNotice.value = "菠萝包账号已登录"
+                cloudShelfBookId?.let { loadCloudShelves(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _reviewActionError.value = (e as? SfException)?.message ?: "登录失败，请重试"
+            } finally {
+                _sfLoginPending.value = false
+            }
+        }
+    }
+
+    fun submitShortReview(bookId: String) {
+        if (_postingReview.value) return
+        val remoteId = bookId.removePrefix("sf:")
+        if (!remoteId.matches(Regex("\\d+"))) {
+            _reviewActionError.value = "仅支持对菠萝包在线作品发表短评"
+            return
+        }
+        if (!checkReviewWritePreconditions()) return
+        val trimmed = _reviewDraft.value.trim()
+        if (trimmed.isEmpty()) {
+            _reviewActionError.value = "请输入短评内容后再发送"
+            return
+        }
+        val cooldownRem = remainingReviewCooldownMillis()
+        if (cooldownRem > 0L) {
+            startReviewCooldown(cooldownRem)
+            val sec = ((cooldownRem + 999L) / 1000L).coerceAtLeast(1L)
+            _reviewActionError.value = "操作过于频繁，请 ${sec} 秒后再试"
+            return
+        }
+
+        _postingReview.value = true
+        clearReviewActionError()
+        viewModelScope.launch {
+            try {
+                val created = session.postNovelComment(remoteId, trimmed)
+                _reviewDraft.value = ""
+                val updatedShort = mergeSfComments(listOf(created), cachedShortReviews)
+                updateCachedReviews(remoteId, SfReviewKind.SHORT, updatedShort)
+                if (_reviewKind.value == SfReviewKind.SHORT) {
+                    comments.value = mergeSfComments(listOf(created), comments.value)
+                }
+                _reviewActionNotice.value = "短评已发表"
+                startReviewCooldown(maxOf(SF_REVIEW_WRITE_COOLDOWN_MS, session.writeCooldownRemainingMillis()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleReviewWriteFailure(e, "发表短评失败")
+            } finally {
+                _postingReview.value = false
+            }
+        }
+    }
+
+    fun likeReview(commentId: String) {
+        if (commentId in _likingReviewIds.value) return
+        if (commentId in _likedReviewIds.value) {
+            _reviewActionNotice.value = "你已经赞过这条书评了"
+            return
+        }
+        if (!checkReviewWritePreconditions()) return
+        val cooldownRem = remainingReviewCooldownMillis()
+        if (cooldownRem > 0L) {
+            startReviewCooldown(cooldownRem)
+            val sec = ((cooldownRem + 999L) / 1000L).coerceAtLeast(1L)
+            _reviewActionError.value = "操作过于频繁，请 ${sec} 秒后再试"
+            return
+        }
+
+        _likingReviewIds.update { it + commentId }
+        clearReviewActionError()
+        viewModelScope.launch {
+            try {
+                val serverCount = session.likeNovelComment(commentId)
+                _likedReviewIds.update { it + commentId }
+                comments.update { applyReviewLikeCount(it, commentId, serverCount) }
+                cachedShortReviews = applyReviewLikeCount(cachedShortReviews, commentId, serverCount)
+                cachedLongReviews = applyReviewLikeCount(cachedLongReviews, commentId, serverCount)
+                startReviewCooldown(maxOf(SF_REVIEW_WRITE_COOLDOWN_MS, session.writeCooldownRemainingMillis()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleReviewWriteFailure(e, "点赞书评失败")
+            } finally {
+                _likingReviewIds.update { it - commentId }
+            }
+        }
+    }
+
+    private fun checkReviewWritePreconditions(): Boolean {
+        if (!session.hasSession) {
+            _reviewRequiresLogin.value = true
+            _reviewActionError.value = "请先登录菠萝包账号后再互动"
+            return false
+        }
+        val safety = session.safety.value
+        if (safety.blocked) {
+            _reviewActionError.value = safety.message.ifBlank {
+                if (safety.kind == SfFailureKind.RATE_LIMIT) {
+                    "请求触发平台限流（429），写操作已暂停，请稍后再试"
+                } else {
+                    "账号触发安全验证（1148），请先到官方菠萝包 App 完成验证"
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    private fun handleReviewWriteFailure(e: Exception, fallback: String) {
+        if (e is SfException) {
+            when (e.kind) {
+                SfFailureKind.AUTH -> {
+                    _reviewRequiresLogin.value = true
+                    _reviewActionError.value = e.message?.ifBlank { null } ?: "登录状态已失效，请重新登录"
+                }
+                SfFailureKind.RISK -> {
+                    _reviewActionError.value = e.message?.ifBlank { null }
+                        ?: "账号需要安全验证（1148），请先到官方菠萝包 App 完成验证"
+                }
+                SfFailureKind.RATE_LIMIT -> {
+                    e.retryAfterMillis?.takeIf { it > 0L }?.let { startReviewCooldown(it) }
+                    _reviewActionError.value = e.message?.ifBlank { null } ?: "请求触发限流（429），已暂停操作"
+                }
+                SfFailureKind.COOLDOWN -> {
+                    val retryMs = e.retryAfterMillis ?: SF_REVIEW_WRITE_COOLDOWN_MS
+                    if (retryMs > 0L) startReviewCooldown(retryMs)
+                    _reviewActionError.value = e.message?.ifBlank { null } ?: "操作冷却中，请稍后再试"
+                }
+                else -> {
+                    _reviewActionError.value = e.message?.ifBlank { null } ?: fallback
+                }
+            }
+        } else {
+            _reviewActionError.value = e.message?.ifBlank { null } ?: fallback
+        }
+    }
+
+    private fun remainingReviewCooldownMillis(): Long {
+        val localRem = (reviewCooldownUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        val guardRem = session.writeCooldownRemainingMillis().coerceAtLeast(0L)
+        return maxOf(localRem, guardRem)
+    }
+
+    private fun syncReviewCooldownFromGuard() {
+        val guardRem = session.writeCooldownRemainingMillis().coerceAtLeast(0L)
+        if (guardRem > 0L) {
+            startReviewCooldown(guardRem)
+        }
+    }
+
+    private fun startReviewCooldown(durationMillis: Long) {
+        if (durationMillis <= 0L) {
+            reviewCooldownJob?.cancel()
+            reviewCooldownUntilMs = 0L
+            _reviewCooldownSeconds.value = 0
+            return
+        }
+        val targetUntil = System.currentTimeMillis() + durationMillis
+        if (targetUntil > reviewCooldownUntilMs) {
+            reviewCooldownUntilMs = targetUntil
+        }
+        _reviewCooldownSeconds.value = ((reviewCooldownUntilMs - System.currentTimeMillis() + 999L) / 1000L)
+            .toInt()
+            .coerceAtLeast(1)
+        reviewCooldownJob?.cancel()
+        reviewCooldownJob = viewModelScope.launch {
+            while (true) {
+                val rem = reviewCooldownUntilMs - System.currentTimeMillis()
+                if (rem <= 0L) {
+                    _reviewCooldownSeconds.value = 0
+                    break
+                }
+                _reviewCooldownSeconds.value = ((rem + 999L) / 1000L).toInt().coerceAtLeast(1)
+                delay(minOf(rem, 1_000L))
+            }
         }
     }
 

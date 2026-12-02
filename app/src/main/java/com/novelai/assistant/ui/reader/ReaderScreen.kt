@@ -120,6 +120,7 @@ fun ReaderScreen(
     val sfAccount by viewModel.sfAccount.collectAsStateWithLifecycle()
     val sfWealth by viewModel.sfWealth.collectAsStateWithLifecycle()
     val sfSafety by viewModel.sfSafety.collectAsStateWithLifecycle()
+    val sfLoggedIn by viewModel.sfLoggedIn.collectAsStateWithLifecycle()
     val sfLoginPending by viewModel.sfLoginPending.collectAsStateWithLifecycle()
     val exportMessage by viewModel.exportMessage.collectAsStateWithLifecycle()
     var sfToolsOpen by remember { mutableStateOf(false) }
@@ -134,6 +135,7 @@ fun ReaderScreen(
     val bookmarkJumpSeq by viewModel.bookmarkJumpSeq.collectAsStateWithLifecycle()
     val quotedText by viewModel.quotedText.collectAsStateWithLifecycle()
     val paragraphCommentsQuote by viewModel.paragraphCommentsQuote.collectAsStateWithLifecycle()
+    val paragraphCommentsRow by viewModel.paragraphCommentsRow.collectAsStateWithLifecycle()
     val paragraphComments by viewModel.paragraphComments.collectAsStateWithLifecycle()
     val paragraphCommentsLoading by viewModel.paragraphCommentsLoading.collectAsStateWithLifecycle()
     val paragraphCommentsLoadingMore by viewModel.paragraphCommentsLoadingMore.collectAsStateWithLifecycle()
@@ -143,6 +145,20 @@ fun ReaderScreen(
     val paragraphCommentCounts by viewModel.paragraphCommentCounts.collectAsStateWithLifecycle()
     val replyThreads by viewModel.replyThreads.collectAsStateWithLifecycle()
     val expandedParagraphReplies by viewModel.expandedParagraphReplies.collectAsStateWithLifecycle()
+    val paragraphCommentDraft by viewModel.paragraphCommentDraft.collectAsStateWithLifecycle()
+    val postingParagraphComment by viewModel.postingParagraphComment.collectAsStateWithLifecycle()
+    val paragraphReplyDrafts by viewModel.paragraphReplyDrafts.collectAsStateWithLifecycle()
+    val postingParagraphReplyIds by viewModel.postingParagraphReplyIds.collectAsStateWithLifecycle()
+    val likingParagraphCommentIds by viewModel.likingParagraphCommentIds.collectAsStateWithLifecycle()
+    val likedParagraphCommentIds by viewModel.likedParagraphCommentIds.collectAsStateWithLifecycle()
+    val tsukkomiCooldownSeconds by viewModel.tsukkomiCooldownSeconds.collectAsStateWithLifecycle()
+    val tsukkomiInteractionError by viewModel.tsukkomiInteractionError.collectAsStateWithLifecycle()
+    val tsukkomiInteractionNotice by viewModel.tsukkomiInteractionNotice.collectAsStateWithLifecycle()
+    val tsukkomiRequiresLogin by viewModel.tsukkomiRequiresLogin.collectAsStateWithLifecycle()
+    val tsukkomiAiSuggestions by viewModel.tsukkomiAiSuggestions.collectAsStateWithLifecycle()
+    val tsukkomiAiGenerating by viewModel.tsukkomiAiGenerating.collectAsStateWithLifecycle()
+    val tsukkomiAiError by viewModel.tsukkomiAiError.collectAsStateWithLifecycle()
+    val tsukkomiAiTargetCommentId by viewModel.tsukkomiAiTargetCommentId.collectAsStateWithLifecycle()
     val ttsSpeaking by viewModel.ttsSpeaking.collectAsStateWithLifecycle()
     val ttsPaused by viewModel.ttsPaused.collectAsStateWithLifecycle()
     val ttsReady by viewModel.ttsReady.collectAsStateWithLifecycle()
@@ -242,10 +258,10 @@ fun ReaderScreen(
     var officialAppUnavailable by remember(currentChapter?.id) { mutableStateOf(false) }
     var titleCopied by remember(currentChapter?.id) { mutableStateOf(false) }
 
-    if (sfLoginOpen) {
-        SfLoginDialog(onDismiss = { sfLoginOpen = false }, protection = sfSafety) { username, password ->
-            sfLoginOpen = false
-            viewModel.reconnectSf(username, password)
+    val openOfficialVerificationAction = {
+        val launched = SfOfficialAppLauncher.launchOfficialApp(context)
+        if (!launched && !SfOfficialAppLauncher.openOfficialNovelWeb(context, bookId)) {
+            Toast.makeText(context, "未检测到官方菠萝包 App，请手动前往官方完成安全验证", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -717,7 +733,35 @@ fun ReaderScreen(
                             onLoadMore = { viewModel.loadMoreParagraphComments() },
                             onToggleReplies = { viewModel.toggleParagraphReplies(it) },
                             onRetry = { viewModel.openParagraphComments(quote = paragraphCommentsQuote) },
-                            onDismiss = { viewModel.closeParagraphComments() }
+                            onDismiss = { viewModel.closeParagraphComments() },
+                            row = paragraphCommentsRow,
+                            isLoggedIn = sfLoggedIn,
+                            safety = sfSafety,
+                            commentDraft = paragraphCommentDraft,
+                            postingComment = postingParagraphComment,
+                            replyDrafts = paragraphReplyDrafts,
+                            postingReplyIds = postingParagraphReplyIds,
+                            likingCommentIds = likingParagraphCommentIds,
+                            likedCommentIds = likedParagraphCommentIds,
+                            cooldownSeconds = tsukkomiCooldownSeconds,
+                            interactionError = tsukkomiInteractionError,
+                            interactionNotice = tsukkomiInteractionNotice,
+                            interactionRequiresLogin = tsukkomiRequiresLogin,
+                            aiSuggestions = tsukkomiAiSuggestions,
+                            aiGenerating = tsukkomiAiGenerating,
+                            aiError = tsukkomiAiError,
+                            aiTargetCommentId = tsukkomiAiTargetCommentId,
+                            onCommentDraftChange = viewModel::updateParagraphCommentDraft,
+                            onSubmitComment = viewModel::submitParagraphComment,
+                            onReplyDraftChange = viewModel::updateParagraphReplyDraft,
+                            onSubmitReply = viewModel::submitParagraphReply,
+                            onLikeComment = viewModel::likeParagraphComment,
+                            onRequestAiSuggestions = viewModel::requestAiCommentSuggestions,
+                            onApplyAiSuggestion = viewModel::applyAiCommentSuggestion,
+                            onClearAiSuggestions = viewModel::clearAiCommentSuggestions,
+                            onRequestLogin = { sfLoginOpen = true },
+                            onOpenOfficialVerification = openOfficialVerificationAction,
+                            onDismissInteractionMessage = viewModel::clearTsukkomiMessages
                         )
                     }
                 )
@@ -740,7 +784,35 @@ fun ReaderScreen(
                         onLoadMore = { viewModel.loadMoreParagraphComments() },
                         onToggleReplies = { viewModel.toggleParagraphReplies(it) },
                         onRetry = { viewModel.openParagraphComments(quote = paragraphCommentsQuote) },
-                        onDismiss = { viewModel.closeParagraphComments() }
+                        onDismiss = { viewModel.closeParagraphComments() },
+                        row = paragraphCommentsRow,
+                        isLoggedIn = sfLoggedIn,
+                        safety = sfSafety,
+                        commentDraft = paragraphCommentDraft,
+                        postingComment = postingParagraphComment,
+                        replyDrafts = paragraphReplyDrafts,
+                        postingReplyIds = postingParagraphReplyIds,
+                        likingCommentIds = likingParagraphCommentIds,
+                        likedCommentIds = likedParagraphCommentIds,
+                        cooldownSeconds = tsukkomiCooldownSeconds,
+                        interactionError = tsukkomiInteractionError,
+                        interactionNotice = tsukkomiInteractionNotice,
+                        interactionRequiresLogin = tsukkomiRequiresLogin,
+                        aiSuggestions = tsukkomiAiSuggestions,
+                        aiGenerating = tsukkomiAiGenerating,
+                        aiError = tsukkomiAiError,
+                        aiTargetCommentId = tsukkomiAiTargetCommentId,
+                        onCommentDraftChange = viewModel::updateParagraphCommentDraft,
+                        onSubmitComment = viewModel::submitParagraphComment,
+                        onReplyDraftChange = viewModel::updateParagraphReplyDraft,
+                        onSubmitReply = viewModel::submitParagraphReply,
+                        onLikeComment = viewModel::likeParagraphComment,
+                        onRequestAiSuggestions = viewModel::requestAiCommentSuggestions,
+                        onApplyAiSuggestion = viewModel::applyAiCommentSuggestion,
+                        onClearAiSuggestions = viewModel::clearAiCommentSuggestions,
+                        onRequestLogin = { sfLoginOpen = true },
+                        onOpenOfficialVerification = openOfficialVerificationAction,
+                        onDismissInteractionMessage = viewModel::clearTsukkomiMessages
                     )
                 }
 
@@ -827,6 +899,13 @@ fun ReaderScreen(
                         onSelectMode = { viewModel.setTtsTimerMode(it) },
                         onDismiss = { timerSheetOpen = false }
                     )
+                }
+
+                if (sfLoginOpen) {
+                    SfLoginDialog(onDismiss = { sfLoginOpen = false }, protection = sfSafety) { username, password ->
+                        sfLoginOpen = false
+                        viewModel.reconnectSf(username, password)
+                    }
                 }
             }
         }

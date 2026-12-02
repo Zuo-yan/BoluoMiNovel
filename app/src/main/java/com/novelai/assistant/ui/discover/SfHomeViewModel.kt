@@ -10,13 +10,16 @@ import com.novelai.assistant.data.prefs.BookshelfPreferences
 import com.novelai.assistant.data.prefs.BookshelfSort
 import com.novelai.assistant.data.prefs.BookshelfSortState
 import com.novelai.assistant.data.prefs.SortDirection
+import com.novelai.assistant.data.sf.SfDailyTask
 import com.novelai.assistant.data.sf.SfDownloadManager
 import com.novelai.assistant.data.sf.SfException
 import com.novelai.assistant.data.sf.SfFailureKind
 import com.novelai.assistant.data.sf.SfIncrementalDiff
 import com.novelai.assistant.data.sf.SfLibraryRepository
+import com.novelai.assistant.data.sf.SfPurchasedBook
 import com.novelai.assistant.data.sf.SfSessionRepository
 import com.novelai.assistant.data.sf.SfShelfBook
+import com.novelai.assistant.data.sf.SfTaskStatus
 import com.novelai.assistant.data.sf.SfUpdateCheckStore
 import com.novelai.assistant.data.sf.ShelfUpdate
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -145,6 +148,9 @@ class SfHomeViewModel @Inject constructor(
     private val _checkingUpdates = MutableStateFlow(false)
     val checkingUpdates = _checkingUpdates.asStateFlow()
 
+    private val _accountTools = MutableStateFlow(SfAccountToolsState())
+    val accountTools = _accountTools.asStateFlow()
+
     private var shelfJob: Job? = null
     private var shelfRevision = 0
     private var loadedCloudShelfRevision = -1L
@@ -153,6 +159,12 @@ class SfHomeViewModel @Inject constructor(
     private var openRemoteJob: Job? = null
     private var updateJob: Job? = null
     private var cacheJob: Job? = null
+    private var purchasedJob: Job? = null
+    private var couponsJob: Job? = null
+    private var signTasksJob: Job? = null
+    private var historyJob: Job? = null
+    private var claimJob: Job? = null
+    private var enqueuePurchasedJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -219,8 +231,15 @@ class SfHomeViewModel @Inject constructor(
         signJob?.cancel()
         openRemoteJob?.cancel()
         updateJob?.cancel()
+        purchasedJob?.cancel()
+        couponsJob?.cancel()
+        signTasksJob?.cancel()
+        historyJob?.cancel()
+        claimJob?.cancel()
+        enqueuePurchasedJob?.cancel()
         downloads.pause()
         _state.value = SfBrowserState()
+        _accountTools.value = SfAccountToolsState()
         _signMessage.value = null
         _shelfMessage.value = null
         viewModelScope.launch { session.logout() }
@@ -280,15 +299,300 @@ class SfHomeViewModel @Inject constructor(
     fun sign() {
         if (signJob?.isActive == true) return
         signJob = viewModelScope.launch {
+            _accountTools.update { it.copy(signingNow = true, feedbackMessage = null) }
             try {
                 val res = session.sign()
                 _signMessage.value = res.message
+                _accountTools.update { cur ->
+                    cur.copy(
+                        signingNow = false,
+                        feedbackMessage = res.message,
+                        signCalendar = if (res.success) {
+                            (cur.signCalendar ?: com.novelai.assistant.data.sf.SfSignCalendarState()).copy(signedToday = true)
+                        } else {
+                            cur.signCalendar
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                _accountTools.update { it.copy(signingNow = false) }
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: "签到失败"
+                _signMessage.value = msg
+                _accountTools.update { it.copy(signingNow = false, feedbackMessage = msg) }
+            }
+        }
+    }
+
+    fun openAccountTool(tab: SfAccountToolTab) {
+        _accountTools.update { it.copy(activeTab = tab) }
+        val cur = _accountTools.value
+        when (tab) {
+            SfAccountToolTab.PURCHASED -> if (cur.purchasedBooks.isEmpty() && cur.purchasedError == null) loadPurchasedBooks(false)
+            SfAccountToolTab.COUPONS -> if (cur.couponSummary == null && cur.couponsError == null) loadCoupons()
+            SfAccountToolTab.SIGN_TASKS -> if (cur.signCalendar == null && cur.dailyTasks.isEmpty() && cur.signTasksError == null) loadSignAndTasks()
+            SfAccountToolTab.HISTORY -> if (cur.readingHistory.isEmpty() && cur.historyError == null) loadReadingHistory(false)
+        }
+    }
+
+    fun refreshAccountToolTab(tab: SfAccountToolTab) {
+        when (tab) {
+            SfAccountToolTab.PURCHASED -> loadPurchasedBooks(loadMore = false)
+            SfAccountToolTab.COUPONS -> loadCoupons()
+            SfAccountToolTab.SIGN_TASKS -> loadSignAndTasks()
+            SfAccountToolTab.HISTORY -> loadReadingHistory(loadMore = false)
+        }
+    }
+
+    fun clearAccountToolFeedback() {
+        _accountTools.update { it.copy(feedbackMessage = null) }
+    }
+
+    fun loadPurchasedBooks(loadMore: Boolean = false) {
+        if (!session.hasSession) {
+            _accountTools.update { it.copy(purchasedError = "请先登录菠萝包账号") }
+            return
+        }
+        val cur = _accountTools.value
+        if (loadMore && (cur.purchasedLoading || cur.purchasedLoadingMore || !cur.purchasedHasMore)) return
+        val nextPage = if (loadMore) cur.purchasedPage + 1 else 1
+        purchasedJob?.cancel()
+        purchasedJob = viewModelScope.launch {
+            _accountTools.update {
+                if (loadMore) it.copy(purchasedLoadingMore = true, purchasedError = null)
+                else it.copy(purchasedLoading = true, purchasedError = null)
+            }
+            try {
+                val list = session.purchasedNovels(page = nextPage, size = ACCOUNT_PAGE_SIZE)
+                _accountTools.update { latest ->
+                    val merged = (if (loadMore) latest.purchasedBooks + list else list).distinctBy { it.id }
+                    latest.copy(
+                        purchasedLoading = false,
+                        purchasedLoadingMore = false,
+                        purchasedPage = nextPage,
+                        purchasedBooks = merged,
+                        purchasedHasMore = list.size >= ACCOUNT_PAGE_SIZE && (!loadMore || merged.size > latest.purchasedBooks.size)
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _signMessage.value = e.message ?: "签到失败"
+                _accountTools.update {
+                    it.copy(
+                        purchasedLoading = false,
+                        purchasedLoadingMore = false,
+                        purchasedError = e.message ?: "已购书籍加载失败"
+                    )
+                }
             }
         }
+    }
+
+    fun enqueuePurchasedBook(book: SfPurchasedBook) {
+        if (enqueuePurchasedJob?.isActive == true) return
+        enqueuePurchasedJob = viewModelScope.launch {
+            _accountTools.update { it.copy(enqueuingBookId = book.id, feedbackMessage = null) }
+            try {
+                val localBookId = library.openBook(book.id)
+                val chapters = db.chapterDao().getByBook(localBookId)
+                val targets = chapters.filter { !it.downloaded && it.content.isBlank() }.map { it.id }
+                if (targets.isEmpty()) {
+                    _accountTools.update {
+                        it.copy(enqueuingBookId = null, feedbackMessage = "《${book.title}》全部章节已缓存在本机")
+                    }
+                    return@launch
+                }
+                downloads.enqueueBook(localBookId, targets, book.title, freeOnly = false)
+                _accountTools.update {
+                    it.copy(
+                        enqueuingBookId = null,
+                        feedbackMessage = "已将《${book.title}》共 ${targets.size} 章加入本地批量下载队列"
+                    )
+                }
+            } catch (e: CancellationException) {
+                _accountTools.update { it.copy(enqueuingBookId = null) }
+                throw e
+            } catch (e: Exception) {
+                _accountTools.update {
+                    it.copy(
+                        enqueuingBookId = null,
+                        feedbackMessage = e.message ?: "加入下载队列失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadCoupons() {
+        if (!session.hasSession) return
+        couponsJob?.cancel()
+        couponsJob = viewModelScope.launch {
+            _accountTools.update { it.copy(couponsLoading = true, couponsError = null) }
+            try {
+                val summary = session.coupons()
+                _accountTools.update { it.copy(couponsLoading = false, couponSummary = summary) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _accountTools.update {
+                    it.copy(
+                        couponsLoading = false,
+                        couponsError = e.message ?: "代券明细获取失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadSignAndTasks() {
+        if (!session.hasSession) {
+            _accountTools.update { it.copy(signTasksError = "请先登录菠萝包账号") }
+            return
+        }
+        signTasksJob?.cancel()
+        signTasksJob = viewModelScope.launch {
+            _accountTools.update { it.copy(signTasksLoading = true, signTasksError = null) }
+            try {
+                val calendar = session.signCalendar()
+                var taskErr: String? = null
+                val tasks = try {
+                    session.dailyTasks()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    taskErr = e.message
+                    emptyList()
+                }
+                _accountTools.update {
+                    it.copy(
+                        signTasksLoading = false,
+                        signCalendar = calendar,
+                        dailyTasks = tasks,
+                        signTasksError = taskErr
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _accountTools.update {
+                    it.copy(
+                        signTasksLoading = false,
+                        signTasksError = e.message ?: "签到与任务信息加载失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun claimTask(task: SfDailyTask) {
+        if (task.status != SfTaskStatus.CLAIMABLE || claimJob?.isActive == true) return
+        claimJob = viewModelScope.launch {
+            _accountTools.update { it.copy(claimingTaskId = task.id, feedbackMessage = null) }
+            try {
+                val res = session.claimTask(task.id)
+                _accountTools.update { cur ->
+                    val updated = cur.dailyTasks.map {
+                        if (it.id == task.id) it.copy(status = SfTaskStatus.CLAIMED) else it
+                    }
+                    val note = listOfNotNull(res.message, res.rewardText.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    cur.copy(claimingTaskId = null, dailyTasks = updated, feedbackMessage = note)
+                }
+            } catch (e: CancellationException) {
+                _accountTools.update { it.copy(claimingTaskId = null) }
+                throw e
+            } catch (e: Exception) {
+                _accountTools.update {
+                    it.copy(claimingTaskId = null, feedbackMessage = e.message ?: "领取任务奖励失败")
+                }
+            }
+        }
+    }
+
+    fun loadReadingHistory(loadMore: Boolean = false) {
+        if (!session.hasSession) {
+            _accountTools.update { it.copy(historyError = "请先登录菠萝包账号") }
+            return
+        }
+        val cur = _accountTools.value
+        if (loadMore && (cur.historyLoading || cur.historyLoadingMore || !cur.historyHasMore)) return
+        val nextPage = if (loadMore) cur.historyPage + 1 else 1
+        historyJob?.cancel()
+        historyJob = viewModelScope.launch {
+            _accountTools.update {
+                if (loadMore) it.copy(historyLoadingMore = true, historyError = null)
+                else it.copy(historyLoading = true, historyError = null)
+            }
+            try {
+                val list = session.readingHistory(page = nextPage, size = ACCOUNT_PAGE_SIZE)
+                _accountTools.update { latest ->
+                    val merged = (if (loadMore) latest.readingHistory + list else list).distinctBy { it.novelId }
+                    latest.copy(
+                        historyLoading = false,
+                        historyLoadingMore = false,
+                        historyPage = nextPage,
+                        readingHistory = merged,
+                        historyHasMore = list.size >= ACCOUNT_PAGE_SIZE && (!loadMore || merged.size > latest.readingHistory.size)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _accountTools.update {
+                    it.copy(
+                        historyLoading = false,
+                        historyLoadingMore = false,
+                        historyError = e.message ?: "阅读足迹加载失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun createCloudShelf(name: String) {
+        if (state.value.busy) return
+        launchShelfAction {
+            val created = session.createCloudShelf(name)
+            refreshShelvesInternal()
+            if (created.id.isNotBlank() && state.value.shelves.any { it.first == created.id }) {
+                _state.update { it.copy(selectedShelf = created.id) }
+                loadShelfInternal(created.id, created.name)
+            }
+            _shelfMessage.value = ShelfMessage("已新建云端书架分组「${created.name}」")
+        }
+    }
+
+    fun renameCloudShelf(pocketId: String, name: String) {
+        if (state.value.busy) return
+        launchShelfAction {
+            val renamed = session.renameCloudShelf(pocketId, name)
+            refreshShelvesInternal()
+            _shelfMessage.value = ShelfMessage("已将分组重命名为「${renamed.name}」")
+        }
+    }
+
+    fun moveBookBetweenCloudShelves(book: SfShelfBook, targetPocketId: String) {
+        if (state.value.busy) return
+        val fromPocketId = state.value.selectedShelf ?: return
+        val targetName = state.value.shelves.firstOrNull { it.first == targetPocketId }?.second ?: "目标分组"
+        launchShelfAction {
+            val res = session.moveBookBetweenCloudShelves(book.id, fromPocketId, targetPocketId)
+            if (!res.success) {
+                _shelfMessage.value = ShelfMessage(res.message)
+                return@launchShelfAction
+            }
+            if (fromPocketId != targetPocketId) {
+                _state.update { current ->
+                    current.copy(books = current.books.filterNot { it.id == book.id })
+                }
+            }
+            loadedCloudShelfRevision = session.cloudShelfRevision.value
+            _shelfMessage.value = ShelfMessage("已将《${book.title}》移动至「$targetName」")
+        }
+    }
+
+    private companion object {
+        const val ACCOUNT_PAGE_SIZE = 20
     }
 
     fun clearSignMessage() {

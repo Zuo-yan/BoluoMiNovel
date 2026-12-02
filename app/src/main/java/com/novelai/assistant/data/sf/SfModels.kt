@@ -64,7 +64,8 @@ data class SfBookDetail(
     val point: Float = 0f,
     val lastUpdateTime: String = "",
     val latestChapterTitle: String = "",
-    val totalChapters: Int = 0
+    val totalChapters: Int = 0,
+    val authorId: String? = null
 )
 
 data class SfParagraphComment(
@@ -114,4 +115,88 @@ data class SfResponse(
     val body: String,
     val cookies: List<String> = emptyList(),
     val retryAfterMillis: Long? = null
+)
+
+data class SfPurchasedBook(
+    val id: String,
+    val title: String,
+    val author: String = "",
+    val cover: String? = null,
+    val intro: String = "",
+    val isFinish: Boolean? = null,
+    val purchasedChapterCount: Int? = null,
+    val totalChapters: Int? = null,
+    val lastPurchasedAt: String = ""
+)
+
+data class SfCouponItem(
+    val id: String,
+    val amount: Int,
+    val remainAmount: Int = amount,
+    val title: String = "阅读代券",
+    val source: String = "",
+    val expiresAt: String = "",
+    val expiresAtMillis: Long? = null,
+    val isExpired: Boolean = false,
+    val isExpiringSoon: Boolean = false
+)
+
+data class SfCouponSummary(
+    val items: List<SfCouponItem> = emptyList(),
+    val totalCoupons: Int = 0,
+    val detailsSupported: Boolean = true,
+    val fallbackMessage: String? = null
+)
+
+data class SfSignCalendarState(
+    val signedToday: Boolean = false,
+    val continuousDays: Int = 0,
+    val monthlySignedDays: List<Int> = emptyList(),
+    val rewardHint: String = "",
+    val supported: Boolean = true,
+    val fallbackMessage: String? = null
+)
+
+enum class SfTaskStatus { IN_PROGRESS, CLAIMABLE, CLAIMED }
+
+data class SfDailyTask(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val progress: Int = 0,
+    val target: Int = 1,
+    val rewardText: String = "",
+    val status: SfTaskStatus = SfTaskStatus.IN_PROGRESS
+)
+
+data class SfTaskClaimResult(
+    val success: Boolean,
+    val message: String,
+    val rewardText: String = ""
+)
+
+data class SfReadingFootprint(
+    val novelId: String,
+    val title: String,
+    val author: String = "",
+    val cover: String? = null,
+    val chapterId: String? = null,
+    val chapterTitle: String = "",
+    val readAt: String = ""
+)
+
+data class SfAuthorDynamic(
+    val id: String,
+    val content: String,
+    val createTime: String = "",
+    val typeLabel: String = "",
+    val likeCount: Int = 0,
+    val replyCount: Int = 0,
+    val targetTitle: String = "",
+    val targetBookId: String? = null
+)
+
+data class SfFollowResult(
+    val followed: Boolean,
+    val message: String
 )
