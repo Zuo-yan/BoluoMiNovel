@@ -286,13 +286,10 @@ class SfIntegrationTest {
         assertEquals(5000L, rankResults[0].markCount)
     }
 
-    @Test fun wealthAndSignWorkAsExpected() = runBlocking {
+    @Test fun wealthReadsAllReportedBalances() = runBlocking {
         val api = SfApi(SfTransport { path, _, _ ->
-            if (path.startsWith("user/money")) {
-                ok("""{"fireMoney":500,"coupons":120,"vipLevel":2,"ticket":3}""")
-            } else {
-                ok("""{"msg":"签到成功，已领取代券"}""")
-            }
+            assertEquals("user/money", path)
+            ok("""{"fireMoney":500,"coupons":120,"vipLevel":2,"ticket":3}""")
         }, device)
         val wealth = api.wealth("test-cookie")
         assertEquals(500, wealth.fireMoney)
@@ -300,9 +297,6 @@ class SfIntegrationTest {
         assertEquals(2, wealth.vipLevel)
         assertEquals(3, wealth.tickets)
 
-        val signRes = api.sign("test-cookie")
-        assertTrue(signRes.success)
-        assertTrue(signRes.message.contains("签到成功"))
     }
 
     @Test fun novelDetailAndRemainFieldsWorkAsExpected() = runBlocking {

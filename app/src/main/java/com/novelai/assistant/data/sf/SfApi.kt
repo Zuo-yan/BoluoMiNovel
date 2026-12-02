@@ -525,26 +525,6 @@ class SfApi(
         if (cookie.isBlank()) throw SfException(SfFailureKind.AUTH, "请先登录菠萝包账号")
     }
 
-    suspend fun sign(cookie: String): SfSignResult {
-        requireLoginCookie(cookie)
-        return try {
-            val (data, _) = requestWrite("user/newSign", cookie, body = "{}", method = "PUT")
-            val msg = (data as? JsonObject)?.text("msg")?.ifBlank { "签到成功，已领取代券" } ?: "签到成功"
-            SfSignResult(true, msg)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SfException) {
-            val err = e.message.orEmpty()
-            if (e.kind == SfFailureKind.INVALID &&
-                (err.contains("已签到") || err.contains("重复") || err.contains("今天已经签到") || err.contains("明日再来"))
-            ) {
-                SfSignResult(true, err.ifBlank { "今日已完成签到，无需重复签到" })
-            } else {
-                throw e
-            }
-        }
-    }
-
     suspend fun addToCloudShelf(cookie: String, novelId: String, pocketId: String = "-1"): SfCloudShelfResult {
         requireLoginCookie(cookie)
         require(pocketId.matches(Regex("-?\\d+"))) { "无效书架分类" }
@@ -661,24 +641,6 @@ class SfApi(
 
     // region 第 3 批账号实用面板协议接口（已购、代券、签到日历/任务、云端书架分组、足迹、作者关注与动态）
 
-    suspend fun purchasedNovels(cookie: String, page: Int = 1, size: Int = 20): List<SfPurchasedBook> {
-        requireLoginCookie(cookie)
-        require(page > 0 && size in 1..50)
-        val p0 = page - 1
-        return try {
-            val data = request(
-                "user/buyNovels?page=$p0&size=$size&expand=bigNovelCover,sysTags,tags,intro,authorName",
-                cookie
-            ).first
-            SfProtocol.parsePurchasedBooks(data)
-        } catch (e: SfException) {
-            if (isUnsupportedStatusError(e)) {
-                throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持直接拉取已购书籍清单，可前往「我的书架」或官方 App 查看")
-            }
-            throw e
-        }
-    }
-
     suspend fun coupons(
         cookie: String,
         page: Int = 1,
@@ -708,42 +670,19 @@ class SfApi(
 
     suspend fun signCalendar(cookie: String): SfSignCalendarState {
         requireLoginCookie(cookie)
-        return try {
-            SfProtocol.parseSignCalendar(request("user/newSign", cookie).first)
-        } catch (e: SfException) {
-            if (e.kind != SfFailureKind.INVALID) throw e
-            try {
-                SfProtocol.parseSignCalendar(request("user/signInfo", cookie).first)
-            } catch (fallbackError: SfException) {
-                if (fallbackError.kind == SfFailureKind.INVALID) {
-                    SfSignCalendarState(
-                        supported = false,
-                        fallbackMessage = "当前账号接口暂不支持签到日历详情，可直接点击下方按钮完成今日签到"
-                    )
-                } else {
-                    throw fallbackError
-                }
-            }
-        }
+        return SfProtocol.parseSignCalendar(request("user/signInfo", cookie).first)
     }
 
     suspend fun dailyTasks(cookie: String): List<SfDailyTask> {
         requireLoginCookie(cookie)
         return try {
-            SfProtocol.parseDailyTasks(request("user/tasks", cookie).first)
+            SfProtocol.parseDailyTasks(request("user/tasks?taskCategory=1&page=0&size=20", cookie).first)
         } catch (e: SfException) {
             if (isUnsupportedStatusError(e)) {
                 throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持拉取每日任务列表，请前往官方 App 查看")
             }
             throw e
         }
-    }
-
-    suspend fun claimTask(cookie: String, taskId: String): SfTaskClaimResult {
-        requireLoginCookie(cookie)
-        require(taskId.matches(Regex("^[A-Za-z0-9_-]+$"))) { "无效任务编号" }
-        val (data, _) = requestWrite("user/tasks/$taskId", cookie, body = "{}", method = "PUT")
-        return SfProtocol.parseTaskClaimResult(data)
     }
 
     suspend fun createCloudShelf(cookie: String, name: String): SfCloudShelf {
@@ -807,33 +746,6 @@ class SfApi(
             embeddedShelves = embeddedShelves - fromPocketId - toPocketId
         }
         return SfCloudShelfResult(SfCloudShelfAddition.ADDED, "已移动至目标书架分组")
-    }
-
-    suspend fun readingHistory(cookie: String, page: Int = 1, size: Int = 20): List<SfReadingFootprint> {
-        requireLoginCookie(cookie)
-        require(page > 0 && size in 1..50)
-        val p0 = page - 1
-        return try {
-            val data = request(
-                "user/readingHistory?page=$p0&size=$size&expand=novel,bigNovelCover,lastReadChapter",
-                cookie
-            ).first
-            SfProtocol.parseReadingFootprints(data)
-        } catch (e: SfException) {
-            if (!isUnsupportedStatusError(e)) throw e
-            try {
-                val fallback = request(
-                    "user/readHistory?page=$p0&size=$size&expand=novel,bigNovelCover,lastReadChapter",
-                    cookie
-                ).first
-                SfProtocol.parseReadingFootprints(fallback)
-            } catch (fallbackError: SfException) {
-                if (isUnsupportedStatusError(fallbackError)) {
-                    throw SfException(SfFailureKind.INVALID, "当前官方接口暂不支持拉取云端阅读足迹，可参考本机「继续阅读」")
-                }
-                throw fallbackError
-            }
-        }
     }
 
     suspend fun authorDynamics(

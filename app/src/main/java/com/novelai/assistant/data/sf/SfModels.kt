@@ -95,7 +95,6 @@ data class SfParagraphCommentSummary(
     val count: Int
 )
 
-data class SfSignResult(val success: Boolean, val message: String)
 
 data class SfShelfBook(
     val id: String,
@@ -115,18 +114,6 @@ data class SfResponse(
     val body: String,
     val cookies: List<String> = emptyList(),
     val retryAfterMillis: Long? = null
-)
-
-data class SfPurchasedBook(
-    val id: String,
-    val title: String,
-    val author: String = "",
-    val cover: String? = null,
-    val intro: String = "",
-    val isFinish: Boolean? = null,
-    val purchasedChapterCount: Int? = null,
-    val totalChapters: Int? = null,
-    val lastPurchasedAt: String = ""
 )
 
 data class SfCouponItem(
@@ -149,40 +136,18 @@ data class SfCouponSummary(
 )
 
 data class SfSignCalendarState(
-    val signedToday: Boolean = false,
+    val signedToday: Boolean,
     val continuousDays: Int = 0,
-    val monthlySignedDays: List<Int> = emptyList(),
-    val rewardHint: String = "",
-    val supported: Boolean = true,
-    val fallbackMessage: String? = null
+    val monthlySignedDays: List<Int> = emptyList()
 )
-
-enum class SfTaskStatus { IN_PROGRESS, CLAIMABLE, CLAIMED }
 
 data class SfDailyTask(
     val id: String,
     val name: String,
     val description: String = "",
-    val progress: Int = 0,
-    val target: Int = 1,
-    val rewardText: String = "",
-    val status: SfTaskStatus = SfTaskStatus.IN_PROGRESS
-)
-
-data class SfTaskClaimResult(
-    val success: Boolean,
-    val message: String,
+    val progress: Int? = null,
+    val target: Int? = null,
     val rewardText: String = ""
-)
-
-data class SfReadingFootprint(
-    val novelId: String,
-    val title: String,
-    val author: String = "",
-    val cover: String? = null,
-    val chapterId: String? = null,
-    val chapterTitle: String = "",
-    val readAt: String = ""
 )
 
 data class SfAuthorDynamic(

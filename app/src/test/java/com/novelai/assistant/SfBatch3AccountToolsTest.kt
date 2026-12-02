@@ -155,7 +155,7 @@ class SfBatch3AccountToolsTest {
                 guard = guard
             )
             try {
-                api.claimTask("test-cookie", "t1")
+                api.setAuthorFollow("test-cookie", "33542", true)
                 fail("Expected RISK")
             } catch (e: SfException) {
                 assertEquals(SfFailureKind.RISK, e.kind)
@@ -163,7 +163,7 @@ class SfBatch3AccountToolsTest {
             assertTrue(guard.state.value.kind == SfFailureKind.RISK)
             clock += 5_000L
             try {
-                api.claimTask("test-cookie", "t2")
+                api.setAuthorFollow("test-cookie", "33542", false)
                 fail("Subsequent write must be blocked by circuit breaker")
             } catch (e: SfException) {
                 assertEquals(SfFailureKind.RISK, e.kind)
@@ -199,44 +199,6 @@ class SfBatch3AccountToolsTest {
                 assertEquals(SfFailureKind.RATE_LIMIT, e.kind)
             }
             assertEquals(1, calls)
-        }
-    }
-
-    @Test
-    fun purchasedNovelsParsesVariantsAndDegradesOn404() = runBlocking {
-        val paths = mutableListOf<String>()
-        val api = SfApi(
-            transport = SfTransport { path, _, _ ->
-                paths += path
-                if (path.contains("page=0")) {
-                    ok(
-                        """{"novels":[
-                          {"novelId":155640,"novelName":"血姬与骑士","authorName":"漢唐歸來","buyChapCount":45,"lastBuyTime":"2026-12-01T08:00:00"},
-                          {"novel":{"novelId":48704,"novelName":"嵌套作品","authorName":"作者B","expand":{"bigNovelCover":"https://img/b.jpg"}},"buyCount":12,"buyTime":"2026-11-30 12:00:00"}
-                        ]}"""
-                    )
-                } else {
-                    SfResponse(404, "Not Found")
-                }
-            },
-            device = device
-        )
-
-        val list = api.purchasedNovels("test-cookie", page = 1, size = 20)
-        assertEquals(2, list.size)
-        assertEquals("155640", list[0].id)
-        assertEquals(45, list[0].purchasedChapterCount)
-        assertEquals("48704", list[1].id)
-        assertEquals("https://img/b.jpg", list[1].cover)
-        assertEquals(12, list[1].purchasedChapterCount)
-        assertTrue(paths[0].startsWith("user/buyNovels?page=0&size=20"))
-
-        try {
-            api.purchasedNovels("test-cookie", page = 2, size = 20)
-            fail("Expected graceful 404 SfException")
-        } catch (e: SfException) {
-            assertEquals(SfFailureKind.INVALID, e.kind)
-            assertTrue(e.message!!.contains("暂不支持"))
         }
     }
 
@@ -281,65 +243,48 @@ class SfBatch3AccountToolsTest {
     }
 
     @Test
-    fun signCalendarAndDailyTasksParseMultiVariantsAndManualClaim() = runBlocking {
-        var clock = 10_000L
-        val guard = SfRequestGuard(now = { clock }, wait = {})
-        val calls = mutableListOf<Pair<String, String>>()
+    fun signStatusAndTasksUseReadOnlyRoutesAndKeepMissingProgressUnknown() = runBlocking {
+        val calls = mutableListOf<String>()
         val api = SfApi(
-            transport = object : SfTransport {
-                override suspend fun exchange(path: String, headers: Map<String, String>, body: String?): SfResponse =
-                    exchange(path, headers, body, "GET")
-
-                override suspend fun exchange(
-                    path: String,
-                    headers: Map<String, String>,
-                    body: String?,
-                    method: String
-                ): SfResponse {
-                    calls += method to path
-                    return when {
-                        method == "GET" && path == "user/newSign" -> ok("{}")
-                        method == "GET" && path == "user/signInfo" ->
-                            ok("""{"signedToday":true,"continueDays":7,"signedDays":[1,2,{"day":5,"signed":true},"2026-12-06"]}""")
-                        method == "GET" && path == "user/tasks" ->
-                            ok(
-                                """{"tasks":[
-                                  {"taskId":"t1","name":"阅读 10 分钟","progress":5,"target":10,"coupons":20,"status":0},
-                                  {"taskId":"t2","name":"发表 1 条间贴","progress":1,"target":1,"coupons":15,"canReceive":true},
-                                  {"taskId":"t3","name":"每日签到","progress":1,"target":1,"rewardDesc":"代券 +10","isReceived":true}
-                                ]}"""
-                            )
-                        method == "PUT" && path == "user/tasks/t2" ->
-                            ok("""{"msg":"领取成功","coupons":15}""")
-                        else -> error("Unexpected: $method $path")
-                    }
+            transport = SfTransport { path, _, body ->
+                assertNull(body)
+                calls += path
+                when (path) {
+                    "user/signInfo" -> ok("""{"signedToday":true,"continueDays":7,"signedDays":[1,2,5]}""")
+                    "user/tasks?taskCategory=1&page=0&size=20" -> ok(
+                        """[{"taskId":1,"name":"阅读","completeNum":5,"requireNum":10,"coupons":20},
+                            {"taskId":2,"name":"签到"}]"""
+                    )
+                    else -> error("Unexpected endpoint: $path")
                 }
             },
             device = device,
-            guard = guard
+            guard = SfRequestGuard(wait = {})
         )
-
-        val cal = api.signCalendar("test-cookie")
-        assertTrue(cal.supported)
-        assertTrue(cal.signedToday)
-        assertEquals(7, cal.continuousDays)
-        assertEquals(listOf(1, 2, 5, 6), cal.monthlySignedDays)
-
+        val calendar = api.signCalendar("test-cookie")
+        assertTrue(calendar.signedToday)
+        assertEquals(listOf(1, 2, 5), calendar.monthlySignedDays)
         val tasks = api.dailyTasks("test-cookie")
-        assertEquals(3, tasks.size)
-        assertEquals(SfTaskStatus.IN_PROGRESS, tasks[0].status)
-        assertEquals("代券 +20", tasks[0].rewardText)
-        assertEquals(SfTaskStatus.CLAIMABLE, tasks[1].status)
-        assertEquals(SfTaskStatus.CLAIMED, tasks[2].status)
-
-        val claim = api.claimTask("test-cookie", "t2")
-        assertTrue(claim.success)
-        assertEquals("代券 +15", claim.rewardText)
-        assertTrue(calls.contains("PUT" to "user/tasks/t2"))
+        assertEquals(5, tasks.first().progress)
+        assertEquals(10, tasks.first().target)
+        assertEquals("代券 +20", tasks.first().rewardText)
+        assertNull(tasks[1].progress)
+        assertNull(tasks[1].target)
+        assertEquals(listOf("user/signInfo", "user/tasks?taskCategory=1&page=0&size=20"), calls)
     }
 
     @Test
-    fun cloudShelfGroupCreateRenameMoveAndReadingHistoryWorkAsExpected() = runBlocking {
+    fun missingSignStateDoesNotBecomeAnUnsignedDay() {
+        try {
+            SfProtocol.parseSignCalendar(obj("""{"signDays":7}"""))
+            fail("Missing confirmation must not be parsed as unsigned")
+        } catch (e: SfException) {
+            assertEquals(SfFailureKind.INVALID, e.kind)
+        }
+    }
+
+    @Test
+    fun cloudShelfGroupCreateRenameMoveWorkAsExpected() = runBlocking {
         var clock = 10_000L
         val guard = SfRequestGuard(now = { clock }, wait = { clock += it })
         var targetAddAt = 0L
@@ -367,10 +312,6 @@ class SfBatch3AccountToolsTest {
                             assertTrue(clock - targetAddAt >= SfRequestGuard.WRITE_GAP)
                             SfResponse(204, "")
                         }
-                        method == "GET" && path.startsWith("user/readingHistory") ->
-                            SfResponse(404, "not found")
-                        method == "GET" && path.startsWith("user/readHistory") ->
-                            ok("""[{"novel":{"novelId":155640,"novelName":"血姬与骑士","authorName":"漢唐歸來"},"chapId":999,"chapName":"第十二章","readDate":"2026-12-02T11:30:00"}]""")
                         else -> error("Unexpected: $method $path")
                     }
                 }
@@ -399,12 +340,6 @@ class SfBatch3AccountToolsTest {
         val moved = api.moveBookBetweenCloudShelves("test-cookie", "sf:155640", "45", "88")
         assertTrue(moved.success)
 
-        val history = api.readingHistory("test-cookie")
-        assertEquals(1, history.size)
-        assertEquals("155640", history[0].novelId)
-        assertEquals("999", history[0].chapterId)
-        assertEquals("第十二章", history[0].chapterTitle)
-        assertEquals("2026-12-02 11:30:00", history[0].readAt)
     }
 
     @Test
@@ -468,7 +403,7 @@ class SfBatch3AccountToolsTest {
     }
 
     @Test
-    fun claimTaskRejectsUnsafeTaskIdAndReadChannel429TripsGuard() = runBlocking {
+    fun readChannel429TripsGuardAndAuthorDynamicsDeduplicate() = runBlocking {
         var calls = 0
         var clock = 30_000L
         val guard = SfRequestGuard(now = { clock }, wait = {})
@@ -480,16 +415,6 @@ class SfBatch3AccountToolsTest {
             device = device,
             guard = guard
         )
-
-        // 1. 不合法 taskId 应被直接拒绝且不发请求
-        for (badId in listOf("", "../admin", "123/456", "task?a=1", "task id")) {
-            try {
-                api.claimTask("test-cookie", badId)
-                fail("Unsafe taskId must be rejected: $badId")
-            } catch (_: IllegalArgumentException) {
-            }
-        }
-        assertEquals(0, calls)
 
         // 2. 读通道遇 429 也应写入 RATE_LIMIT 熔断状态并拦截后续请求
         try {

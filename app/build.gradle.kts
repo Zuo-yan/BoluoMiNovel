@@ -15,8 +15,8 @@ android {
         applicationId = "com.novelai.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 109
-        versionName = "1.7.1"
+        versionCode = 110
+        versionName = "1.7.2"
         testInstrumentationRunner = "com.novelai.assistant.CloudTestInstrumentation"
     }
 

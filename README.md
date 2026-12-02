@@ -5,7 +5,7 @@
   <img src="https://img.shields.io/badge/Based%20on-菠萝包轻小说-pink.svg?style=flat-square" alt="菠萝包轻小说" />
   <img src="https://img.shields.io/badge/AI-BYOK%20续写%20%26%20伴读-purple.svg?style=flat-square" alt="BYOK AI" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20Material%203-blue.svg?style=flat-square" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Latest-v1.7.1-success.svg?style=flat-square" alt="v1.7.1" />
+  <img src="https://img.shields.io/badge/Latest-v1.7.2-success.svg?style=flat-square" alt="v1.7.2" />
 </p>
 
 **菠萝蜜小说（BoluoMiNovel）** 是一款基于 **菠萝包轻小说** 设计的第三方 Android 阅读器。相比官方客户端，整体设计更偏向简洁、轻量和高性能，去除了开屏广告、推广模块与冗余视图；支持将菠萝包轻小说下载并导出到本地离线阅读，同时集成了基于 BYOK（自带 API Key）的 AI 续写与创作功能，可以在阅读时直接续写自己喜欢的小说或延伸平行剧情分支。
@@ -37,6 +37,8 @@
 
 ### 2. 菠萝包阅读、本地下载与漫画
 - **菠萝包小说下载到本地**：支持按目录批量下载菠萝包轻小说章节至本地离线阅读（保留已缓存章节、AI 续写内容与本地阅读进度），并可将全书或选定章节导出为 `TXT`、`Markdown` 或 `EPUB` 文件保存到本机。
+- **追更和批量下载**：书架分类栏右侧的下载菜单可打开追更中心、批量多选和下载队列。导出前可查看缺章并补下载，EPUB 支持打包可取得的插图。
+- **短评与间贴**：登录菠萝包账号后，可在作品详情的「读者书评」里写短评和点赞，也可在阅读器的间贴面板发间贴、回复楼中楼和点赞。AI 回复建议可回填草稿，由读者确认发送。
 - **菠萝包账号与发现页**：支持登录账号云书架与追更检测、分类与多标签组合筛选、作者作品集查看、段首间贴气泡与楼中楼完整回复查看、正文插图点击放大，以及基于独立公开接口的菠萝包漫画原生长图浏览。
 - **本地阅读器**：支持仿真翻页、覆盖平滑翻页与上下滚动模式，支持字号、行距、边距、段距调整以及段落级精确阅读进度记录；支持导入本地 `TXT / Markdown / EPUB` 书籍至本机书架管理。
 
@@ -62,7 +64,7 @@
 ## 下载与构建
 
 ### 直接安装 APK
-前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.7.1`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
+前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.7.2`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
 
 ### 本地源码构建
 

@@ -31,21 +31,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.ShoppingBag
-import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -134,7 +130,6 @@ fun SfScreen(
 
     var login by remember { mutableStateOf(false) }
     var accountSheet by remember { mutableStateOf(false) }
-    var showAccountTools by remember { mutableStateOf(false) }
     var showCreateShelf by remember { mutableStateOf(false) }
     var renamingShelf by remember { mutableStateOf<Pair<String, String>?>(null) }
     var movingBook by remember { mutableStateOf<SfShelfBook?>(null) }
@@ -328,52 +323,6 @@ fun SfScreen(
                                         )
                                     }
                                     Icon(Icons.Rounded.ChevronRight, contentDescription = "账号", tint = secondaryText)
-                                }
-                                if (account != null) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        GlassFilterPill(
-                                            label = "已购书籍",
-                                            selected = false,
-                                            leadingIcon = Icons.Rounded.ShoppingBag,
-                                            onClick = {
-                                                viewModel.openAccountTool(SfAccountToolTab.PURCHASED)
-                                                showAccountTools = true
-                                            }
-                                        )
-                                        GlassFilterPill(
-                                            label = "代券明细",
-                                            selected = false,
-                                            leadingIcon = Icons.Rounded.ConfirmationNumber,
-                                            onClick = {
-                                                viewModel.openAccountTool(SfAccountToolTab.COUPONS)
-                                                showAccountTools = true
-                                            }
-                                        )
-                                        GlassFilterPill(
-                                            label = "签到任务",
-                                            selected = false,
-                                            leadingIcon = Icons.Rounded.TaskAlt,
-                                            onClick = {
-                                                viewModel.openAccountTool(SfAccountToolTab.SIGN_TASKS)
-                                                showAccountTools = true
-                                            }
-                                        )
-                                        GlassFilterPill(
-                                            label = "阅读足迹",
-                                            selected = false,
-                                            leadingIcon = Icons.Rounded.History,
-                                            onClick = {
-                                                viewModel.openAccountTool(SfAccountToolTab.HISTORY)
-                                                showAccountTools = true
-                                            }
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -697,13 +646,10 @@ fun SfScreen(
     }
 
     if (accountSheet) {
-        LaunchedEffect(accountSheet, account?.id) {
-            if (account != null && accountToolsState.couponSummary == null && !accountToolsState.couponsLoading) {
-                viewModel.loadCoupons()
-            }
+        LaunchedEffect(account?.id) {
+            if (account != null) viewModel.loadAccountDetails()
         }
-        val expiringSoonCoupons = accountToolsState.couponSummary?.items?.filter { it.isExpiringSoon }.orEmpty()
-        val expiringSoonSum = expiringSoonCoupons.sumOf { it.remainAmount }
+        var officialAppUnavailable by remember { mutableStateOf(false) }
         AdaptiveGlassSheet(onDismissRequest = { accountSheet = false }) {
             Column(
                 modifier = Modifier
@@ -717,17 +663,6 @@ fun SfScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     color = primaryText
-                )
-                Text(
-                    text = "请求保护：全局串行；普通请求至少间隔 2 秒，正文请求后至少等待 4 秒；每 30 分钟最多请求 50 章。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = secondaryText
-                )
-                SfSafetyNotice(
-                    protection = safety,
-                    onAcknowledgeCooldown = { viewModel.acknowledgeCooldown() },
-                    onForceBypass = { viewModel.forceBypassSafety() },
-                    onLogin = { accountSheet = false; login = true }
                 )
                 if (account != null) {
                     LiquidGlassBox(
@@ -774,115 +709,43 @@ fun SfScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text("火券", style = MaterialTheme.typography.labelSmall, color = secondaryText)
-                                    Text("${wealth?.fireMoney ?: 0}", style = MaterialTheme.typography.titleSmall, color = primaryText)
+                                    Text(wealth?.fireMoney?.toString() ?: "—", style = MaterialTheme.typography.titleSmall, color = primaryText)
                                 }
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            accountSheet = false
-                                            viewModel.openAccountTool(SfAccountToolTab.COUPONS)
-                                            showAccountTools = true
-                                        }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text("代金券", style = MaterialTheme.typography.labelSmall, color = secondaryText)
-                                    Text("${wealth?.coupons ?: 0}", style = MaterialTheme.typography.titleSmall, color = accentText)
-                                    if (expiringSoonSum > 0) {
-                                        Text(
-                                            text = "临期 $expiringSoonSum",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (isDark) NovelColors.Amber else Color(0xFFB45309)
-                                        )
-                                    }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("代券", style = MaterialTheme.typography.labelSmall, color = secondaryText)
+                                    Text(wealth?.coupons?.toString() ?: "—", style = MaterialTheme.typography.titleSmall, color = accentText)
                                 }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text("月票", style = MaterialTheme.typography.labelSmall, color = secondaryText)
-                                    Text("${wealth?.tickets ?: 0}", style = MaterialTheme.typography.titleSmall, color = primaryText)
+                                    Text(wealth?.tickets?.toString() ?: "—", style = MaterialTheme.typography.titleSmall, color = primaryText)
                                 }
                             }
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassFilterPill(
-                            label = "签到与任务",
-                            selected = false,
-                            leadingIcon = Icons.Rounded.TaskAlt,
-                            onClick = {
-                                accountSheet = false
-                                viewModel.openAccountTool(SfAccountToolTab.SIGN_TASKS)
-                                showAccountTools = true
-                            }
-                        )
-                        GlassFilterPill(
-                            label = if (expiringSoonSum > 0) "代券明细 · 临期$expiringSoonSum" else "代券明细",
-                            selected = false,
-                            leadingIcon = Icons.Rounded.ConfirmationNumber,
-                            onClick = {
-                                accountSheet = false
-                                viewModel.openAccountTool(SfAccountToolTab.COUPONS)
-                                showAccountTools = true
-                            }
-                        )
-                        GlassFilterPill(
-                            label = "已购书籍",
-                            selected = false,
-                            leadingIcon = Icons.Rounded.ShoppingBag,
-                            onClick = {
-                                accountSheet = false
-                                viewModel.openAccountTool(SfAccountToolTab.PURCHASED)
-                                showAccountTools = true
-                            }
-                        )
-                        GlassFilterPill(
-                            label = "阅读足迹",
-                            selected = false,
-                            leadingIcon = Icons.Rounded.History,
-                            onClick = {
-                                accountSheet = false
-                                viewModel.openAccountTool(SfAccountToolTab.HISTORY)
-                                showAccountTools = true
-                            }
-                        )
+                    if (accountToolsState.accountId == account?.id) SfAccountDetails(accountToolsState)
+                    if (accountToolsState.loading) {
+                        Text("正在读取账号资料…", style = MaterialTheme.typography.bodySmall, color = secondaryText)
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (expiringSoonSum > 0) {
-                                "提醒：有 ${expiringSoonCoupons.size} 张代券共 $expiringSoonSum 即将在 3 天内过期"
-                            } else {
-                                "支持签到日历、手动领任务、代券有效期与已购清单查询"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (expiringSoonSum > 0) (if (isDark) NovelColors.Amber else Color(0xFFB45309)) else secondaryText,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassCapsuleButton(
                             text = "刷新资产",
                             onClick = {
                                 viewModel.refreshWealth()
-                                viewModel.loadCoupons()
+                                viewModel.loadAccountDetails()
                             },
                             filled = false,
-                            enabled = !state.busy,
+                            enabled = !state.busy && !accountToolsState.loading && !safety.blocked,
                             icon = Icons.Rounded.Refresh
                         )
+                        GlassCapsuleButton(
+                            text = "打开官方 App",
+                            onClick = { officialAppUnavailable = !SfOfficialAppLauncher.launchOfficialApp(context) },
+                            filled = false
+                        )
+                    }
+                    if (officialAppUnavailable) {
+                        Text("无法打开菠萝包轻小说官方 App", style = MaterialTheme.typography.bodySmall, color = secondaryText)
                     }
                 } else {
                     Text("尚未登录菠萝包账号", style = MaterialTheme.typography.bodyMedium, color = primaryText)
@@ -1006,27 +869,6 @@ fun SfScreen(
                 }
             }
         }
-    }
-
-    if (showAccountTools) {
-        SfAccountToolsSheet(
-            state = accountToolsState,
-            wealth = wealth,
-            safety = safety,
-            onDismiss = { showAccountTools = false },
-            onSelectTab = viewModel::openAccountTool,
-            onRefreshTab = viewModel::refreshAccountToolTab,
-            onOpenBook = { bookId ->
-                showAccountTools = false
-                onOpenBook(bookId)
-            },
-            onEnqueuePurchased = viewModel::enqueuePurchasedBook,
-            onLoadMorePurchased = { viewModel.loadPurchasedBooks(loadMore = true) },
-            onSignToday = viewModel::sign,
-            onClaimTask = viewModel::claimTask,
-            onLoadMoreHistory = { viewModel.loadReadingHistory(loadMore = true) },
-            onClearFeedback = viewModel::clearAccountToolFeedback
-        )
     }
 
     if (showCreateShelf) {

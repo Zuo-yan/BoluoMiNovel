@@ -16,7 +16,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,7 +38,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items as listItems
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -56,6 +54,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewList
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -163,6 +163,11 @@ fun BookshelfScreen(
     val sfBooks = remember(books) {
         books.filter { it.sourceType == BookSourceType.BOLUOBAO && it.id.startsWith("sf:") }
     }
+    val visibleSfIds = remember(displayedBooks, sfBooks) {
+        val downloadableIds = sfBooks.mapTo(HashSet()) { it.id }
+        displayedBooks.mapNotNullTo(LinkedHashSet()) { it.id.takeIf(downloadableIds::contains) }
+    }
+    val visibleSelection = selectedBookIds.intersect(visibleSfIds)
     val updatedSfBooksCount = remember(sfBooks, sfUpdates) {
         sfBooks.count { sfUpdates[it.id]?.hasAnyUpdates == true }
     }
@@ -211,7 +216,7 @@ fun BookshelfScreen(
                 LargeTitleHeader(
                     title = "书架",
                     subtitle = when {
-                        multiSelectMode -> "已选 ${selectedBookIds.size} 本菠萝包书籍"
+                        multiSelectMode -> "已选 ${visibleSelection.size} 本菠萝包书籍"
                         searchQuery.isNotBlank() -> "找到 ${displayedBooks.size} 本"
                         books.isEmpty() -> null
                         else -> "共 ${books.size} 本"
@@ -300,78 +305,83 @@ fun BookshelfScreen(
                     }
                 }
 
-                LazyRow(
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(end = adaptive.horizontalPadding),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = adaptive.horizontalPadding, vertical = 6.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listItems(categories) { cat ->
-                        val isSelected = cat == currentCategory
-                        val isCustom = cat != "全部"
-                        GlassFilterPill(
-                            label = cat,
-                            selected = isSelected,
-                            leadingIcon = if (isCustom && isSelected) Icons.Rounded.Close else null,
-                            onClick = {
-                                if (isSelected && isCustom) {
-                                    categoryToDelete = cat
-                                } else {
-                                    viewModel.selectCategory(cat)
-                                }
-                            }
-                        )
-                    }
-                    listItems(listOf("__add__")) {
-                        GlassFilterPill(
-                            label = "书单",
-                            selected = false,
-                            leadingIcon = Icons.Rounded.Add,
-                            onClick = { showAddCategory = true }
-                        )
-                    }
-                }
-
-                if (sfBooks.isNotEmpty() || downloadQueue.hasAnyItems) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = adaptive.horizontalPadding, vertical = 2.dp),
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        contentPadding = PaddingValues(start = adaptive.horizontalPadding, top = 6.dp, bottom = 6.dp)
                     ) {
-                        if (sfBooks.isNotEmpty()) {
+                        listItems(categories) { cat ->
+                            val isSelected = cat == currentCategory
+                            val isCustom = cat != "全部"
                             GlassFilterPill(
-                                label = when {
-                                    checkingUpdates -> "追更检查中..."
-                                    totalFreeUpdateChapters > 0 -> "追更（$updatedSfBooksCount 本 / +$totalFreeUpdateChapters 章）"
-                                    updatedSfBooksCount > 0 -> "追更（$updatedSfBooksCount 本更新）"
-                                    else -> "追更检查"
-                                },
-                                selected = updatedSfBooksCount > 0 || checkingUpdates,
-                                leadingIcon = Icons.Rounded.Refresh,
-                                onClick = { showUpdatesSheet = true }
-                            )
-                            GlassFilterPill(
-                                label = if (multiSelectMode) "退出多选" else "批量下载多选",
-                                selected = multiSelectMode,
-                                leadingIcon = Icons.Rounded.Checklist,
+                                label = cat,
+                                selected = isSelected,
+                                leadingIcon = if (isCustom && isSelected) Icons.Rounded.Close else null,
                                 onClick = {
-                                    multiSelectMode = !multiSelectMode
-                                    if (!multiSelectMode) selectedBookIds = emptySet()
+                                    if (isSelected && isCustom) categoryToDelete = cat
+                                    else viewModel.selectCategory(cat)
                                 }
                             )
                         }
-                        if (downloadQueue.hasAnyItems || sfBooks.isNotEmpty()) {
+                        item {
                             GlassFilterPill(
-                                label = when {
-                                    downloadQueue.circuitBroken -> "下载队列（已熔断）"
-                                    downloadQueue.running -> "下载中（${downloadQueue.pendingCount}）"
-                                    downloadQueue.hasAnyItems -> "下载队列（${downloadQueue.items.size}）"
-                                    else -> "下载队列"
+                                label = "书单",
+                                selected = false,
+                                leadingIcon = Icons.Rounded.Add,
+                                onClick = { showAddCategory = true }
+                            )
+                        }
+                    }
+
+                    var downloadsExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        GlassCircleButton(
+                            icon = Icons.Rounded.Download,
+                            contentDescription = "下载菜单",
+                            tint = if (updatedSfBooksCount > 0 || downloadQueue.running || multiSelectMode)
+                                MaterialTheme.colorScheme.primary else primaryText,
+                            onClick = { downloadsExpanded = true }
+                        )
+                        DropdownMenu(expanded = downloadsExpanded, onDismissRequest = { downloadsExpanded = false }) {
+                            if (sfBooks.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(when {
+                                            checkingUpdates -> "正在检查更新"
+                                            totalFreeUpdateChapters > 0 -> "追更（$updatedSfBooksCount 本 / +$totalFreeUpdateChapters 章）"
+                                            updatedSfBooksCount > 0 -> "追更（$updatedSfBooksCount 本更新）"
+                                            else -> "追更检查"
+                                        })
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
+                                    onClick = { downloadsExpanded = false; showUpdatesSheet = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (multiSelectMode) "退出多选" else "批量下载多选") },
+                                    leadingIcon = { Icon(Icons.Rounded.Checklist, contentDescription = null) },
+                                    onClick = {
+                                        downloadsExpanded = false
+                                        multiSelectMode = !multiSelectMode
+                                        if (!multiSelectMode) selectedBookIds = emptySet()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Text(when {
+                                        downloadQueue.circuitBroken -> "下载队列（已暂停）"
+                                        downloadQueue.running -> "下载中（${downloadQueue.pendingCount} 本）"
+                                        downloadQueue.hasAnyItems -> "下载队列（${downloadQueue.items.size} 本）"
+                                        else -> "下载队列"
+                                    })
                                 },
-                                selected = downloadQueue.running || downloadQueue.circuitBroken,
-                                leadingIcon = Icons.Rounded.Queue,
-                                onClick = { showQueueSheet = true }
+                                leadingIcon = { Icon(Icons.Rounded.Queue, contentDescription = null) },
+                                onClick = { downloadsExpanded = false; showQueueSheet = true }
                             )
                         }
                     }
@@ -397,27 +407,25 @@ fun BookshelfScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "已选 ${selectedBookIds.size}/${sfBooks.size} 本",
+                                text = "已选 ${visibleSelection.size}/${visibleSfIds.size} 本",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = primaryText,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
-                                onClick = {
-                                    val allSfIds = sfBooks.map { it.id }.toSet()
-                                    selectedBookIds = if (selectedBookIds.size == allSfIds.size) emptySet() else allSfIds
-                                }
+                                enabled = visibleSfIds.isNotEmpty(),
+                                onClick = { selectedBookIds = if (visibleSelection == visibleSfIds) emptySet() else visibleSfIds }
                             ) {
-                                Text(if (selectedBookIds.size == sfBooks.size && sfBooks.isNotEmpty()) "全不选" else "全选")
+                                Text(if (visibleSfIds.isNotEmpty() && visibleSelection == visibleSfIds) "全不选" else "全选")
                             }
                             GlassCapsuleButton(
                                 text = "加入队列",
                                 icon = Icons.Rounded.Download,
                                 filled = true,
-                                enabled = selectedBookIds.isNotEmpty(),
+                                enabled = visibleSelection.isNotEmpty(),
                                 onClick = {
-                                    val targets = selectedBookIds
+                                    val targets = visibleSelection
                                     multiSelectMode = false
                                     selectedBookIds = emptySet()
                                     viewModel.enqueueSelectedBooksForDownload(targets)

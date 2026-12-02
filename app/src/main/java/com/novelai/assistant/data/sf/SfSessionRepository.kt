@@ -107,23 +107,6 @@ class SfSessionRepository @Inject constructor(
         }
     }
 
-    private suspend fun refreshWealthNonFatal() {
-        try {
-            refreshWealth()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        }
-    }
-
-    suspend fun sign(): SfSignResult {
-        val result = lock.withLock { api.sign(cookie) }
-        if (result.success) {
-            refreshWealthNonFatal()
-        }
-        return result
-    }
-
     // region 第 3 批互动写接口（供阅读器与书评详情调用）
 
     suspend fun postParagraphComment(chapterId: String, content: String, row: Int? = null): SfParagraphComment =
@@ -145,9 +128,6 @@ class SfSessionRepository @Inject constructor(
 
     // region 第 3 批账号实用面板接口
 
-    suspend fun purchasedNovels(page: Int = 1, size: Int = 20): List<SfPurchasedBook> =
-        lock.withLock { api.purchasedNovels(cookie, page, size) }
-
     suspend fun coupons(page: Int = 1, size: Int = 50): SfCouponSummary =
         lock.withLock { api.coupons(cookie, page, size, totalFallback = _wealth.value?.coupons ?: 0) }
 
@@ -156,14 +136,6 @@ class SfSessionRepository @Inject constructor(
 
     suspend fun dailyTasks(): List<SfDailyTask> =
         lock.withLock { api.dailyTasks(cookie) }
-
-    suspend fun claimTask(taskId: String): SfTaskClaimResult {
-        val result = lock.withLock { api.claimTask(cookie, taskId) }
-        if (result.success) {
-            refreshWealthNonFatal()
-        }
-        return result
-    }
 
     suspend fun createCloudShelf(name: String): SfCloudShelf =
         lock.withLock {
@@ -191,9 +163,6 @@ class SfSessionRepository @Inject constructor(
             if (targetConfirmed) _cloudShelfRevision.value++
         }
     }
-
-    suspend fun readingHistory(page: Int = 1, size: Int = 20): List<SfReadingFootprint> =
-        lock.withLock { api.readingHistory(cookie, page, size) }
 
     suspend fun authorDynamics(authorAccountId: String, page: Int = 1, size: Int = 20): List<SfAuthorDynamic> =
         api.authorDynamics(authorAccountId, page, size, cookie)
