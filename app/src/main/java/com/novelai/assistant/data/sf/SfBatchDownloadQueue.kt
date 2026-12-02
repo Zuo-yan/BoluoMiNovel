@@ -140,13 +140,12 @@ class SfBatchDownloadQueue(
         scope.launch {
             safetyState.collect { protection ->
                 if (protection.blocked) {
-                    val shouldTrip = synchronized(stateLock) {
-                        _state.value.running || drainJob?.isActive == true
-                    }
-                    if (shouldTrip) {
+                    val runId = synchronized(stateLock) { generation.takeIf { _state.value.running } }
+                    if (runId != null) {
                         triggerCircuitBreak(
                             kind = protection.kind ?: SfFailureKind.RISK,
-                            rawMessage = protection.message
+                            rawMessage = protection.message,
+                            runId = runId
                         )
                     }
                 }
@@ -514,7 +513,8 @@ class SfBatchDownloadQueue(
                 if (protection.blocked) {
                     triggerCircuitBreak(
                         kind = protection.kind ?: SfFailureKind.RISK,
-                        rawMessage = protection.message
+                        rawMessage = protection.message,
+                        runId = runId
                     )
                     normalExit = true
                     return
@@ -537,18 +537,18 @@ class SfBatchDownloadQueue(
             throw e
         } catch (e: Throwable) {
             val reason = e.message?.takeIf { it.isNotBlank() } ?: "下载任务异常中止"
-            pauseOnUnexpectedExitLocked(runId, "下载异常暂停（$reason），已保存进度可随时继续")
+            pauseDrain(runId, "下载异常暂停（$reason），已保存进度可随时继续")
             normalExit = true
         } finally {
             if (!normalExit) {
                 withContext(NonCancellable) {
-                    pauseOnUnexpectedExitLocked(runId, "下载任务已中断，已保存进度可随时继续")
+                    pauseDrain(runId, "下载任务已中断，已保存进度可随时继续")
                 }
             }
         }
     }
 
-    private fun pauseOnUnexpectedExitLocked(runId: Int, message: String) {
+    private fun pauseDrain(runId: Int, message: String) {
         synchronized(stateLock) {
             if (generation != runId) return
             drainJob = null
@@ -734,7 +734,8 @@ class SfBatchDownloadQueue(
             if (circuitBreakError != null) {
                 triggerCircuitBreak(
                     kind = circuitBreakError.kind,
-                    rawMessage = circuitBreakError.message.orEmpty()
+                    rawMessage = circuitBreakError.message.orEmpty(),
+                    runId = runId
                 )
                 return false
             }
@@ -757,7 +758,7 @@ class SfBatchDownloadQueue(
                     consecutiveTransientFailures++
                     val reason = ex?.message?.ifBlank { "网络或签名异常" } ?: "网络或签名异常"
                     if (consecutiveTransientFailures >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
-                        pause("连续下载失败（$reason），已自动暂停队列，请检查网络后手动恢复")
+                        pauseDrain(runId, "连续下载失败（$reason），已自动暂停队列，请检查网络后手动恢复")
                         return false
                     }
                     recordChapterFailure(runId, bookId, chapterId, reason)
@@ -816,10 +817,11 @@ class SfBatchDownloadQueue(
         }
     }
 
-    private fun triggerCircuitBreak(kind: SfFailureKind, rawMessage: String) {
+    private fun triggerCircuitBreak(kind: SfFailureKind, rawMessage: String, runId: Int? = null) {
         val friendlyMessage = formatCircuitBreakMessage(kind, rawMessage)
         val jobToCancel: Job?
         synchronized(stateLock) {
+            if (runId != null && (generation != runId || !_state.value.running)) return
             generation++
             jobToCancel = drainJob
             drainJob = null

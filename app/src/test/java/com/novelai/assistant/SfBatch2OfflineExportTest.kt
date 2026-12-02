@@ -28,10 +28,14 @@ import com.novelai.assistant.data.sf.reconcileSfCatalog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
@@ -51,6 +55,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.suspendCoroutine
 
 class SfBatch2OfflineExportTest {
 
@@ -757,6 +764,55 @@ class SfBatch2OfflineExportTest {
             } finally {
                 scope.cancel()
             }
+        }
+    }
+
+    @Test
+    fun batchQueueIgnoresLateFailureFromRemovedBook() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val removedRequest = CompletableDeferred<Pair<Job, Continuation<Unit>>>()
+        val nextBookStarted = CompletableDeferred<Unit>()
+        val finishNextBook = CompletableDeferred<Unit>()
+        try {
+            withTimeout(5_000) {
+                val queue = SfBatchDownloadQueue(
+                    downloader = object : SfChapterDownloader {
+                        override suspend fun isCached(chapterId: String) = false
+                        override suspend fun markDownloaded(chapterId: String) = Unit
+                        override suspend fun downloadChapter(chapterId: String) {
+                            if (chapterId == "sf:1:c1") {
+                                val job = currentCoroutineContext().job
+                                suspendCoroutine<Unit> { removedRequest.complete(job to it) }
+                            } else {
+                                nextBookStarted.complete(Unit)
+                                finishNextBook.await()
+                            }
+                        }
+                    },
+                    storage = InMemoryQueueStorage(),
+                    safetyState = MutableStateFlow(SfSafetyState()),
+                    scope = scope,
+                    ioDispatcher = Dispatchers.Default
+                )
+                queue.enqueueBooks(listOf(
+                    Triple("sf:1", "书A", listOf("sf:1:c1")),
+                    Triple("sf:2", "书B", listOf("sf:2:c1"))
+                ))
+                val (oldJob, request) = removedRequest.await()
+                queue.removeBook("sf:1")
+                nextBookStarted.await()
+
+                request.resumeWithException(SfException(SfFailureKind.AUTH, "迟到的旧请求错误"))
+                oldJob.join()
+
+                assertFalse(queue.state.value.circuitBroken)
+                assertTrue(queue.state.value.running)
+                finishNextBook.complete(Unit)
+                queue.awaitIdle()
+                assertEquals(listOf("sf:2:c1"), queue.state.value.items.single().completedIds)
+            }
+        } finally {
+            scope.cancel()
         }
     }
 
