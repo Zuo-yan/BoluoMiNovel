@@ -157,6 +157,7 @@ class BookshelfViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val sfUpdates: StateFlow<Map<String, ShelfUpdate>> = sfUpdateStore.updates
+    val sfOfflineCoverage = sfLibrary.observeOfflineCoverage()
     val downloadQueue: StateFlow<SfDownloadQueueState> = sfDownloads.queue
     val safetyState: StateFlow<SfSafetyState> = sfSession.safety
 
@@ -411,14 +412,7 @@ class BookshelfViewModel @Inject constructor(
                 for (bookId in bookIds) {
                     val book = withContext(Dispatchers.IO) { db.bookDao().getById(bookId) } ?: continue
                     if (book.sourceType != BookSourceType.BOLUOBAO || !book.id.startsWith("sf:")) continue
-                    var chapters = withContext(Dispatchers.IO) { db.chapterDao().getByBook(bookId) }
-                    if (chapters.none { it.remoteId != null }) {
-                        sfLibrary.openBook(bookId.removePrefix("sf:"))
-                        chapters = withContext(Dispatchers.IO) { db.chapterDao().getByBook(bookId) }
-                    }
-                    val targets = chapters
-                        .filter { it.remoteId != null && !it.isPaid && !it.downloaded && it.content.isBlank() }
-                        .map { it.id }
+                    val targets = sfLibrary.getMissingFreeChapterIds(bookId)
                     if (targets.isNotEmpty()) {
                         entries += bookId to targets
                         totalChapters += targets.size

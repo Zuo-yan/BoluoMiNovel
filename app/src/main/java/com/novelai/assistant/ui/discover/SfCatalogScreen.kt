@@ -237,19 +237,19 @@ fun SfCatalogScreen(
                     }
 
                     items(chapters, key = { it.id }) { ch ->
+                        val hasCachedBody = ch.content.isNotBlank()
                         val statusText = when {
-                            ch.downloaded -> "已下载"
-                            ch.content.isNotBlank() -> "已缓存"
+                            hasCachedBody -> if (ch.downloaded) "已下载" else "已缓存"
                             ch.isPaid -> "VIP · 读取时检查已购"
                             else -> "免费"
                         }
                         val statusBg = when {
-                            ch.downloaded || ch.content.isNotBlank() -> accentText.copy(alpha = if (isDark) 0.22f else 0.12f)
+                            hasCachedBody -> accentText.copy(alpha = if (isDark) 0.22f else 0.12f)
                             ch.isPaid -> NovelColors.Amber.copy(alpha = if (isDark) 0.22f else 0.16f)
                             else -> if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
                         }
                         val statusFg = when {
-                            ch.downloaded || ch.content.isNotBlank() -> accentText
+                            hasCachedBody -> accentText
                             ch.isPaid -> if (isDark) NovelColors.Amber else Color(0xFF9C5B00)
                             else -> secondaryText
                         }

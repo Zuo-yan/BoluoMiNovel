@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.novelai.assistant.data.db.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
@@ -79,7 +80,7 @@ data class SfIncrementalDiff(
         ): SfIncrementalDiff {
             val localById = localChapters.associateBy { it.id }
             val cachedIds = localChapters
-                .filter { it.content.isNotBlank() || it.downloaded }
+                .filter { it.content.isNotBlank() }
                 .map { it.id }
                 .toSet()
             val isInitialSync = localChapters.isEmpty()
@@ -146,7 +147,6 @@ data class SfIncrementalDiff(
                 .filter { ch ->
                     ch.id in wanted &&
                         !ch.isPaid &&
-                        !ch.downloaded &&
                         ch.content.isBlank()
                 }
                 .map { it.id }
@@ -170,6 +170,18 @@ class SfLibraryRepository @Inject constructor(
     private val locks = ConcurrentHashMap<String, Mutex>()
     val cacheBytes: Flow<Long> = db.chapterDao().observeCacheBytes()
     suspend fun clearReadingCache() = db.chapterDao().clearReadingCache()
+
+    fun observeOfflineCoverage(): Flow<Map<String, SfOfflineBookCoverage>> =
+        db.chapterDao().observeOfflineBookCoverage(BookSourceType.BOLUOBAO)
+            .map { coverage -> coverage.associateBy { it.bookId } }
+
+    suspend fun getMissingFreeChapterIds(bookId: String): List<String> {
+        val chapters = db.chapterDao()
+        if (!chapters.hasRemoteChapters(bookId)) {
+            openBook(bookId.removePrefix("sf:"))
+        }
+        return chapters.getMissingFreeChapterIds(bookId)
+    }
 
     /** Refresh directory metadata, preserving cached text, downloads, AI chapters and local progress. */
     suspend fun openBook(remoteId: String): String {
@@ -234,7 +246,7 @@ class SfLibraryRepository @Inject constructor(
         val remoteIds = catalog.chapters.mapTo(HashSet()) { it.id }
         val syncedChapters = db.chapterDao().getByBook(bookId).filter { it.remoteId in remoteIds }
         val cachedNow = syncedChapters
-            .filter { it.content.isNotBlank() || it.downloaded }
+            .filter { it.content.isNotBlank() }
             .map { it.id }
             .toSet()
         // 追更期间若后台队列已下完部分章节，立即剔除防旧快照覆盖

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Queue
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -146,6 +147,7 @@ fun BookshelfScreen(
     var confirmDelete by remember { mutableStateOf<BookEntity?>(null) }
     var pendingCoverBookId by remember { mutableStateOf<String?>(null) }
     var showUpdatesSheet by remember { mutableStateOf(false) }
+    var showOfflineCheck by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedBookIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -371,6 +373,14 @@ fun BookshelfScreen(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("离线检查") },
+                                leadingIcon = { Icon(Icons.Rounded.OfflinePin, contentDescription = null) },
+                                onClick = {
+                                    downloadsExpanded = false
+                                    showOfflineCheck = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = {
                                     Text(when {
@@ -674,6 +684,22 @@ fun BookshelfScreen(
                 viewModel.downloadBookIncrementalUpdate(bookId)
             },
             onDismiss = { showUpdatesSheet = false }
+        )
+    }
+
+    if (showOfflineCheck) {
+        val coverage by viewModel.sfOfflineCoverage.collectAsStateWithLifecycle(initialValue = null)
+        val checkedBooks = remember(displayedBooks, visibleSfIds) {
+            displayedBooks.filter { it.id in visibleSfIds }
+        }
+        SfOfflineCheckSheet(
+            books = checkedBooks,
+            coverage = coverage,
+            onDownload = { bookId ->
+                viewModel.enqueueSelectedBooksForDownload(setOf(bookId))
+                showOfflineCheck = false
+            },
+            onDismiss = { showOfflineCheck = false }
         )
     }
 

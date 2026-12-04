@@ -452,7 +452,7 @@ class SfBatch2OfflineExportTest {
         val local = listOf(
             chapter(0, "已缓存免费章", bookId = bookId, remoteId = "101", isPaid = false, downloaded = true),
             chapter(1, "已购并缓存的VIP章", bookId = bookId, remoteId = "102", isPaid = true, downloaded = false),
-            chapter(2, "", bookId = bookId, remoteId = "103", isPaid = false, downloaded = false)
+            chapter(2, "　\n", bookId = bookId, remoteId = "103", isPaid = false, downloaded = true)
         )
         val remote = listOf(
             SfRemoteChapter("101", "第一章", paid = false, volume = "卷一"),
@@ -496,9 +496,9 @@ class SfBatch2OfflineExportTest {
         }
         val filtered = SfIncrementalDiff.filterDownloadableTargets(
             localChapters = syncedLocal,
-            candidateIds = listOf("$bookId:101", "$bookId:102", "$bookId:104", "$bookId:105", "$bookId:106")
+            candidateIds = listOf("$bookId:101", "$bookId:102", "$bookId:103", "$bookId:104", "$bookId:105", "$bookId:106")
         )
-        assertEquals(listOf("$bookId:104", "$bookId:106"), filtered)
+        assertEquals(listOf("$bookId:103", "$bookId:104", "$bookId:106"), filtered)
     }
 
     @Test

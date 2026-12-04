@@ -48,6 +48,21 @@ interface BookDao {
     suspend fun resetCategoryBooks(categoryName: String)
 }
 
+data class SfOfflineBookCoverage(
+    val bookId: String,
+    val total: Int,
+    val downloaded: Int,
+    val temporaryCached: Int,
+    val missingFree: Int
+) {
+    val missingVip: Int get() = total - downloaded - temporaryCached - missingFree
+}
+
+// Keep the cached-body check in sync with Kotlin's String.isNotBlank().
+private const val HAS_CHAPTER_TEXT =
+    "TRIM(c.content, CHAR(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196," +
+        "8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) != ''"
+
 @Dao
 interface ChapterDao {
     @Query("UPDATE chapters SET content = :content, fetchError = '', downloaded = CASE WHEN :pin THEN 1 ELSE downloaded END WHERE id = :id")
@@ -61,6 +76,24 @@ interface ChapterDao {
 
     @Query("SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM chapters WHERE remoteId IS NOT NULL AND downloaded = 0")
     fun observeCacheBytes(): Flow<Long>
+
+    @Query("""
+        SELECT c.bookId, COUNT(*) AS total,
+            COUNT(CASE WHEN c.downloaded = 1 AND ($HAS_CHAPTER_TEXT) THEN 1 END) AS downloaded,
+            COUNT(CASE WHEN c.downloaded = 0 AND ($HAS_CHAPTER_TEXT) THEN 1 END) AS temporaryCached,
+            COUNT(CASE WHEN c.isPaid = 0 AND NOT ($HAS_CHAPTER_TEXT) THEN 1 END) AS missingFree
+        FROM chapters c JOIN books b ON b.id = c.bookId
+        WHERE b.inBookshelf = 1 AND b.sourceType = :source AND c.bookId LIKE 'sf:%' AND c.remoteId IS NOT NULL
+        GROUP BY c.bookId
+    """)
+    fun observeOfflineBookCoverage(source: BookSourceType): Flow<List<SfOfflineBookCoverage>>
+
+    @Query("""
+        SELECT c.id FROM chapters c
+        WHERE c.bookId = :bookId AND c.remoteId IS NOT NULL AND c.isPaid = 0 AND NOT ($HAS_CHAPTER_TEXT)
+        ORDER BY c.chapterIndex ASC, c.id ASC
+    """)
+    suspend fun getMissingFreeChapterIds(bookId: String): List<String>
 
     @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex ASC, id ASC")
     fun observeByBook(bookId: String): Flow<List<ChapterEntity>>
