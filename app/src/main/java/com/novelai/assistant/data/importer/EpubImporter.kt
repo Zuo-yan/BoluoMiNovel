@@ -2,10 +2,12 @@ package com.novelai.assistant.data.importer
 
 import com.novelai.assistant.data.db.BookSourceType
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.File
 import java.io.InputStream
 import java.net.URLDecoder
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -32,49 +34,50 @@ class EpubImporter @Inject constructor() : BookImporter {
     }
 
     private fun parseZip(zip: ZipFile, fileName: String): ParsedBook {
-        var title = cleanTitle(fileName)
-        var author = ""
-        val chapters = mutableListOf<ParsedChapter>()
-        var coverBytes: ByteArray? = null
-
         val containerEntry = zip.getEntry("META-INF/container.xml")
-            ?: return fallback(zip, title)
-        val containerXml = zip.getInputStream(containerEntry).use { it.readBytes().decodeToString() }
-        val opfPath = Jsoup.parse(containerXml, "", Parser.xmlParser())
-            .getElementsByTag("rootfile").firstOrNull()?.attr("full-path")
-            ?: return fallback(zip, title)
-
-        val opfEntry = zip.getEntry(opfPath) ?: return fallback(zip, title)
-        val opfBaseDir = opfPath.substringBeforeLast('/', "")
-        val opfXml = zip.getInputStream(opfEntry).use { it.readBytes().decodeToString() }
-        val opf = Jsoup.parse(opfXml, "", Parser.xmlParser())
-
-        opf.getElementsByTag("title").firstOrNull()?.text()?.takeIf { it.isNotBlank() }?.let { title = it.trim() }
-        opf.getElementsByTag("creator").firstOrNull()?.text()?.takeIf { it.isNotBlank() }?.let { author = it.trim() }
+            ?: return fallback(zip, fileName)
+        val container = parseEntry(zip, containerEntry, Parser.xmlParser())
+        val opfEntry = container.getAllElements().asSequence()
+            .filter { it.tag().localName() == "rootfile" }
+            .firstNotNullOfOrNull { findEntry(zip, "", it.attr("full-path")) }
+            ?: return fallback(zip, fileName)
+        val opfBaseDir = opfEntry.name.substringBeforeLast('/', "")
+        val opf = parseEntry(zip, opfEntry, Parser.xmlParser())
+        val elements = opf.getAllElements()
+        val metadata = elements.firstOrNull { it.tag().localName() == "metadata" } ?: opf
+        val title = metadata.dublinCoreText("title") ?: cleanTitle(fileName)
+        val author = metadata.dublinCoreText("creator").orEmpty()
 
         // manifest: id → (href, mediaType, properties)
         data class ManifestItem(val id: String, val href: String, val mediaType: String, val properties: String)
-        val manifest = opf.getElementsByTag("item").mapNotNull { el ->
-            val id = el.attr("id")
-            val href = el.attr("href")
-            if (id.isBlank() || href.isBlank()) null
-            else ManifestItem(id, href, el.attr("media-type"), el.attr("properties"))
-        }
+        val manifest = elements.asSequence()
+            .filter { it.tag().localName() == "item" }
+            .mapNotNull { el ->
+                val id = el.attr("id")
+                val href = el.attr("href")
+                if (id.isBlank() || href.isBlank()) null
+                else ManifestItem(id, href, el.attr("media-type"), el.attr("properties"))
+            }
+            .toList()
         val byId = manifest.associateBy { it.id }
 
-        // 封面：properties 含 cover-image，或 id 含 cover 的图片
-        val coverItem = manifest.firstOrNull { it.properties.contains("cover-image") }
+        val legacyCoverId = metadata.children().firstOrNull {
+            it.tag().localName() == "meta" && it.attr("name").equals("cover", ignoreCase = true)
+        }?.attr("content")?.trim()
+        val coverItem = manifest.firstOrNull { "cover-image" in it.properties.split(WHITESPACE) }
+            ?: legacyCoverId?.let(byId::get)
             ?: manifest.firstOrNull { it.id.contains("cover", true) && it.mediaType.startsWith("image/") }
-        coverBytes = coverItem?.let { readZipEntry(zip, resolveHref(opfBaseDir, it.href)) }
+        val coverBytes = coverItem?.let { findEntry(zip, opfBaseDir, it.href) }
+            ?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
 
-        val spineIds = opf.getElementsByTag("itemref").map { it.attr("idref") }
-        val docItems = spineIds.mapNotNull { byId[it] }
-            .filter { it.mediaType.contains("html", true) || it.href.endsWith(".xhtml", true) || it.href.endsWith(".html", true) || it.href.endsWith(".htm", true) }
-
-        var index = 0
-        for (item in docItems) {
-            val bytes = readZipEntry(zip, resolveHref(opfBaseDir, item.href)) ?: continue
-            val doc = Jsoup.parse(bytes.decodeToString())
+        val spineItems = elements.asSequence()
+            .filter { it.tag().localName() == "itemref" }
+            .mapNotNull { byId[it.attr("idref")] }
+        val chapters = mutableListOf<ParsedChapter>()
+        for (item in spineItems) {
+            val entry = findEntry(zip, opfBaseDir, item.href) ?: continue
+            if (!item.mediaType.contains("html", true) && !isHtmlPath(entry.name)) continue
+            val doc = parseEntry(zip, entry, Parser.htmlParser())
             doc.select("script,style,nav,header,footer").remove()
             val docTitle = doc.selectFirst("h1,h2,h3")?.text()?.trim()
                 ?: doc.title().trim()
@@ -84,27 +87,32 @@ class EpubImporter @Inject constructor() : BookImporter {
                 else doc.body()?.text()?.split(Regex("(?<=[。！？!?])\\s*"))?.map { collapse(it) } ?: emptyList()
             }.filter { it.isNotBlank() }
             if (paragraphs.isEmpty()) continue
-            index++
             chapters.add(
                 ParsedChapter(
-                    title = docTitle.ifBlank { "第 $index 节" },
+                    title = docTitle.ifBlank { "第 ${chapters.size + 1} 节" },
                     content = paragraphs.joinToString("\n\n")
                 )
             )
         }
 
-        if (chapters.isEmpty()) return fallback(zip, title)
+        if (chapters.isEmpty()) return fallback(zip, fileName, title, author, coverBytes)
         return ParsedBook(title, author, coverBytes, chapters, sourceType(), fileName)
     }
 
-    private fun fallback(zip: ZipFile, title: String): ParsedBook {
+    private fun fallback(
+        zip: ZipFile,
+        fileName: String,
+        title: String = cleanTitle(fileName),
+        author: String = "",
+        coverBytes: ByteArray? = null
+    ): ParsedBook {
         // 兜底：抓取 zip 内所有 html/xhtml 按文件名顺序拼接为单章
         val allText = zip.entries().asSequence()
-            .filter { !it.isDirectory && (it.name.endsWith(".xhtml") || it.name.endsWith(".html")) }
+            .filter { !it.isDirectory && isHtmlPath(it.name) }
             .sortedBy { it.name }
             .mapNotNull { entry ->
                 runCatching {
-                    val doc = Jsoup.parse(zip.getInputStream(entry).use { it.readBytes().decodeToString() })
+                    val doc = parseEntry(zip, entry, Parser.htmlParser())
                     doc.select("script,style").remove()
                     doc.body()?.text()
                 }.getOrNull()
@@ -112,27 +120,58 @@ class EpubImporter @Inject constructor() : BookImporter {
             .filter { !it.isNullOrBlank() }
             .joinToString("\n\n") { collapse(it) }
         val chapters = if (allText.isBlank()) emptyList() else listOf(ParsedChapter(title, allText))
-        return ParsedBook(title, "", null, chapters, sourceType(), title)
+        return ParsedBook(title, author, coverBytes, chapters, sourceType(), fileName)
     }
 
-    private fun readZipEntry(zip: ZipFile, path: String): ByteArray? {
-        val entry = zip.getEntry(path) ?: return tryAlternate(zip, path)
-        return zip.getInputStream(entry).use { it.readBytes() }
+    private fun parseEntry(zip: ZipFile, entry: ZipEntry, parser: Parser) =
+        zip.getInputStream(entry).use { Jsoup.parse(it, null, "", parser) }
+
+    private fun Element.dublinCoreText(name: String): String? {
+        val candidates = getAllElements().filter { it.tag().localName() == name && it.hasText() }
+        return candidates.firstOrNull { it.tag().namespace() == DUBLIN_CORE_NAMESPACE }?.text()
+            ?: candidates.firstOrNull { it.tagName() == name }?.text()
     }
 
-    private fun tryAlternate(zip: ZipFile, path: String): ByteArray? {
-        val decoded = runCatching { URLDecoder.decode(path, "UTF-8") }.getOrNull() ?: path
-        if (decoded != path) return zip.getEntry(decoded)?.let { zip.getInputStream(it).use { s -> s.readBytes() } }
-        return null
+    private fun findEntry(zip: ZipFile, baseDir: String, reference: String): ZipEntry? {
+        val path = reference.trim().substringBefore('#').substringBefore('?')
+        if (path.isEmpty() || path.startsWith('/') || URL_SCHEME.containsMatchIn(path)) return null
+
+        // URLDecoder follows form rules. Preserve literal plus signs in EPUB paths.
+        val decoded = decodePath(path.replace("+", "%2B"))
+        return sequenceOf(decoded, path, decodePath(path))
+            .distinct()
+            .mapNotNull { resolveArchivePath(baseDir, it)?.let(zip::getEntry) }
+            .firstOrNull { !it.isDirectory }
     }
 
-    private fun resolveHref(baseDir: String, href: String): String {
-        val decoded = runCatching { URLDecoder.decode(href, "UTF-8") }.getOrDefault(href)
-        return if (baseDir.isBlank()) decoded else "$baseDir/$decoded"
+    private fun decodePath(path: String): String =
+        runCatching { URLDecoder.decode(path, "UTF-8") }.getOrDefault(path)
+
+    private fun resolveArchivePath(baseDir: String, path: String): String? {
+        if (path.startsWith('/')) return null
+        val segments = ArrayDeque(baseDir.split('/').filter { it.isNotEmpty() })
+        for (segment in path.split('/')) {
+            when (segment) {
+                "", "." -> Unit
+                ".." -> if (segments.isEmpty()) return null else segments.removeLast()
+                else -> segments.addLast(segment)
+            }
+        }
+        return segments.joinToString("/").takeIf { it.isNotEmpty() }
     }
 
-    private fun collapse(text: String): String = text.replace(Regex("\\s+"), " ").trim()
+    private fun isHtmlPath(path: String): Boolean =
+        path.substringAfterLast('.', "").lowercase() in HTML_EXTENSIONS
+
+    private fun collapse(text: String): String = text.replace(WHITESPACE, " ").trim()
 
     private fun cleanTitle(fileName: String): String =
         fileName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.').ifBlank { "未命名" }
+
+    private companion object {
+        const val DUBLIN_CORE_NAMESPACE = "http://purl.org/dc/elements/1.1/"
+        val WHITESPACE = Regex("\\s+")
+        val URL_SCHEME = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+        val HTML_EXTENSIONS = setOf("xhtml", "html", "htm")
+    }
 }

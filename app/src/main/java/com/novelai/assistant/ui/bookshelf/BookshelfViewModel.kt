@@ -189,16 +189,19 @@ class BookshelfViewModel @Inject constructor(
     fun selectCategory(name: String) { selectedCategory.value = name }
 
     fun importBook(uri: Uri?) {
-        if (uri == null) return
+        if (uri == null || _importing.value) return
         viewModelScope.launch {
             _importing.value = true
-            when (val result = bookRepository.import(uri)) {
-                is BookImportManager.ImportResult.Success ->
-                    _importMessage.value = "《${result.title}》导入成功，共 ${result.chapterCount} 章"
-                is BookImportManager.ImportResult.Failure ->
-                    _importMessage.value = result.message
+            try {
+                when (val result = bookRepository.import(uri)) {
+                    is BookImportManager.ImportResult.Success ->
+                        _importMessage.value = "《${result.title}》导入成功，共 ${result.chapterCount} 章"
+                    is BookImportManager.ImportResult.Failure ->
+                        _importMessage.value = result.message
+                }
+            } finally {
+                _importing.value = false
             }
-            _importing.value = false
         }
     }
 

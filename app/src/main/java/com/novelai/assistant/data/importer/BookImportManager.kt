@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -42,37 +43,31 @@ class BookImportManager @Inject constructor(
         data class Failure(val message: String) : ImportResult()
     }
 
-    suspend fun importFromUri(uri: Uri): ImportResult {
-        return try {
-            val fileName = queryDisplayName(uri) ?: return ImportResult.Failure("无法读取文件名")
+    suspend fun importFromUri(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
+        try {
+            val fileName = queryDisplayName(uri) ?: return@withContext ImportResult.Failure("无法读取文件名")
             val ext = fileName.substringAfterLast('.', "").lowercase()
             val importer = when (ext) {
                 "txt" -> txtImporter
                 "md", "markdown" -> markdownImporter
                 "epub" -> epubImporter
-                else -> return ImportResult.Failure("暂不支持 .$ext 格式（支持 txt / md / epub）")
+                else -> return@withContext ImportResult.Failure("暂不支持 .$ext 格式（支持 txt / md / epub）")
             }
             val parsed = context.contentResolver.openInputStream(uri)?.use {
                 importer.parse(it, fileName)
-            } ?: return ImportResult.Failure("无法打开文件")
+            } ?: return@withContext ImportResult.Failure("无法打开文件")
 
-            if (parsed.chapters.isEmpty()) return ImportResult.Failure("解析失败：未找到有效章节内容")
+            if (parsed.chapters.isEmpty()) {
+                return@withContext ImportResult.Failure("解析失败：未找到有效章节内容")
+            }
 
             val matched = cloudFileId(parsed.chapters.asSequence().map { it.content })
                 ?.let { bookDao.getById(it) }
             val bookId = matched?.id ?: UUID.randomUUID().toString()
             if (matched != null && matched.sourcePath.isNotBlank()) {
-                return ImportResult.Success(bookId, matched.title, parsed.chapters.size)
+                return@withContext ImportResult.Success(bookId, matched.title, parsed.chapters.size)
             }
-            var coverPath: String? = null
-            parsed.coverBytes?.let { bytes ->
-                runCatching {
-                    val dir = File(context.filesDir, "covers").apply { mkdirs() }
-                    val coverFile = File(dir, "$bookId.img")
-                    coverFile.writeBytes(bytes)
-                    coverPath = coverFile.absolutePath
-                }
-            }
+            val coverPath = parsed.coverBytes?.let { storeCoverBytes(bookId, it) }
 
             val book = (matched?.copy(
                 sourcePath = parsed.sourcePath.ifBlank { fileName },
@@ -104,8 +99,10 @@ class BookImportManager @Inject constructor(
                 chapterDao.insertAll(entities)
             }
             ImportResult.Success(bookId, book.title, entities.size)
-        } catch (t: Throwable) {
-            ImportResult.Failure("导入失败：${t.message ?: t.javaClass.simpleName}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ImportResult.Failure("导入失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 
