@@ -2,6 +2,7 @@ package com.novelai.assistant.data.cloud
 
 import android.database.Cursor
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.novelai.assistant.data.db.CreationProjectEntity
 import com.novelai.assistant.data.db.NovelDatabase
 import com.novelai.assistant.data.prefs.ReadingPreferencesRepository
 import kotlinx.serialization.json.JsonNull
@@ -94,9 +95,18 @@ internal class CloudProjection @Inject constructor(
                     if (value == null) {
                         db.execSQL("DELETE FROM ${table.name} WHERE ${table.id}=? AND (${table.filter})", arrayOf(localId))
                     } else {
-                        val extra = if (kind == "bookmark") mapOf("excerpt" to JsonPrimitive(""), "scrollOffset" to JsonPrimitive(0))
-                        else if (kind == "chapter") mapOf("downloaded" to JsonPrimitive(0), "isPaid" to JsonPrimitive(0), "fetchError" to JsonPrimitive(""))
-                        else emptyMap()
+                        val extra = when (kind) {
+                            "bookmark" -> mapOf("excerpt" to JsonPrimitive(""), "scrollOffset" to JsonPrimitive(0))
+                            "chapter" -> mapOf("downloaded" to JsonPrimitive(0), "isPaid" to JsonPrimitive(0), "fetchError" to JsonPrimitive(""))
+                            "project" -> {
+                                val defaults = CreationProjectEntity(id = localId)
+                                mapOf(
+                                    "conversationSummary" to JsonPrimitive(defaults.conversationSummary),
+                                    "contextWindowMessages" to JsonPrimitive(defaults.contextWindowMessages)
+                                )
+                            }
+                            else -> emptyMap()
+                        }
                         upsert(table, localId, transform(value, identity, outward = false), extra)
                     }
                 }

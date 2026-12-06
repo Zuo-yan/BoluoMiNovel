@@ -73,13 +73,17 @@ class CloudTestInstrumentation : Instrumentation() {
                 local.bookmarkDao().insert(BookmarkEntity(
                     "bookmark", "local-book", "local-chapter", 0, "原书", 2, 3, 100, "本机原文"
                 ))
-                local.creationProjectDao().upsert(CreationProjectEntity("project", firstChapterDraft = "初稿", linkedBookId = "local-book"))
+                local.creationProjectDao().upsert(CreationProjectEntity(
+                    "project", firstChapterDraft = "初稿", linkedBookId = "local-book",
+                    conversationSummary = "设备 A 摘要", contextWindowMessages = 40
+                ))
                 readOnA.saveChapterAnchor("local-book", "local-chapter", 0, ReadingAnchor(2, 3, 100))
                 val snapshot = local.withTransaction { a.capture(emptySet()) }
                 val cloudKey = cloudFileId(sequenceOf("本机原文"))!!
                 check("book/$cloudKey" in snapshot)
                 check(!snapshot.toString().contains("/private/original.txt"))
                 check(!snapshot.toString().contains("本机原文"))
+                check(!snapshot.toString().contains("设备 A 摘要"))
                 val incoming = snapshot.entries.mapIndexed { index, (key, record) ->
                     CloudRecord(key, index.toLong() + 1, record.stamp, record.value)
                 }
@@ -93,8 +97,19 @@ class CloudTestInstrumentation : Instrumentation() {
                 check(readOnB.getChapterAnchor(portableChapter) == ReadingAnchor(2, 3, 0))
                 check(readOnB.getLastChapterId(cloudKey) == portableChapter)
                 check(other.bookmarkDao().getByBook(cloudKey).single().chapterId == portableChapter)
-                check(other.creationProjectDao().getById("project")!!.linkedBookId == cloudKey)
+                val restoredProject = checkNotNull(other.creationProjectDao().getById("project")) {
+                    "Cloud project did not restore on a fresh database"
+                }
+                val defaultProject = CreationProjectEntity("project")
+                check(restoredProject.linkedBookId == cloudKey && restoredProject.firstChapterDraft == "初稿")
+                check(restoredProject.conversationSummary == defaultProject.conversationSummary)
+                check(restoredProject.contextWindowMessages == defaultProject.contextWindowMessages)
                 check(other.chapterDao().getByBook(cloudKey).size == 1)
+
+                val customizedProject = restoredProject.copy(conversationSummary = "设备 B 摘要", contextWindowMessages = 32)
+                other.creationProjectDao().upsert(customizedProject)
+                other.withTransaction { b.apply(incoming.filter { it.key == "project/project" }) }
+                check(other.creationProjectDao().getById("project") == customizedProject)
 
                 local.withTransaction { a.apply(listOf(CloudRecord("book/$cloudKey", 300, 300, null))) }
                 check(local.chapterDao().getById("local-chapter") != null)
