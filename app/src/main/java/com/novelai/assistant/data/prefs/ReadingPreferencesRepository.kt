@@ -68,6 +68,12 @@ class ReadingPreferencesRepository @Inject constructor(
     fun getLastChapterIndex(bookId: String): Int =
         positions.getInt("$bookId:lastChapter", -1)
 
+    fun getLastChapterId(bookId: String): String? =
+        positions.getString("$bookId:lastChapterId", null)
+
+    fun hasChapterAnchor(chapterId: String): Boolean =
+        positions.contains("$chapterId:paragraph")
+
     fun getChapterAnchor(chapterId: String): ReadingAnchor = ReadingAnchor(
         paragraph = positions.getInt("$chapterId:paragraph", 0),
         character = positions.getInt("$chapterId:character", 0),
@@ -85,6 +91,7 @@ class ReadingPreferencesRepository @Inject constructor(
             .putInt("$chapterId:character", anchor.character)
             .putInt("$chapterId:scroll", anchor.scroll)
             .putInt("$bookId:lastChapter", chapterIndex)
+            .putString("$bookId:lastChapterId", chapterId)
             .apply()
     }
 
@@ -96,14 +103,19 @@ class ReadingPreferencesRepository @Inject constructor(
         character: Int
     ) {
         val current = getChapterAnchor(chapterId)
-        if (getLastChapterIndex(bookId) == chapterIndex &&
-            current.paragraph == paragraph && current.character == character) return
-        check(positions.edit()
-            .putInt("$chapterId:paragraph", paragraph)
-            .putInt("$chapterId:character", character)
-            .putInt("$chapterId:scroll", 0)
+        val sameAnchor = getLastChapterIndex(bookId) == chapterIndex &&
+            current.paragraph == paragraph && current.character == character
+        if (sameAnchor && getLastChapterId(bookId) == chapterId) return
+
+        val editor = positions.edit()
             .putInt("$bookId:lastChapter", chapterIndex)
-            .commit())
+            .putString("$bookId:lastChapterId", chapterId)
+        if (!sameAnchor) {
+            editor.putInt("$chapterId:paragraph", paragraph)
+                .putInt("$chapterId:character", character)
+                .putInt("$chapterId:scroll", 0)
+        }
+        check(editor.commit())
     }
     private object Keys {
         val fontSize = intPreferencesKey("reader_font_size")

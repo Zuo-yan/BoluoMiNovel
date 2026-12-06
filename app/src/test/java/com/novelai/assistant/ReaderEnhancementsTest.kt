@@ -1,5 +1,7 @@
 package com.novelai.assistant
 
+import com.novelai.assistant.data.db.ChapterEntity
+import com.novelai.assistant.data.db.ChapterOriginType
 import com.novelai.assistant.ui.reader.*
 import com.novelai.assistant.data.sf.*
 import kotlinx.coroutines.runBlocking
@@ -7,6 +9,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReaderEnhancementsTest {
+    @Test fun resumeFollowsSavedChapterIdentityAfterReordering() {
+        val chapters = listOf("first", "new-branch", "last-read").mapIndexed(::resumeChapter)
+        assertEquals(2, resolveResumeChapterIndex(chapters, -1, "last-read", 1, 1) { false })
+        assertEquals(0, resolveResumeChapterIndex(chapters, 0, "last-read", 1, 1) { false })
+    }
+
+    @Test fun legacyResumeUsesRelocatedDatabaseProgressWhenOldSlotHasNoAnchor() {
+        val chapters = listOf("first", "new-branch", "last-read").mapIndexed(::resumeChapter)
+        assertEquals(2, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { it == "last-read" })
+        assertEquals(1, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { true })
+    }
+
+    @Test fun resumeUsesDatabaseFallbackWhenSavedChapterWasDeleted() {
+        val chapters = listOf("first", "remaining").mapIndexed(::resumeChapter)
+        assertEquals(0, resolveResumeChapterIndex(chapters, -1, "deleted", 1, 0) { true })
+        assertEquals(1, resolveResumeChapterIndex(chapters, -1, null, 1, -1) { false })
+        assertEquals(-1, resolveResumeChapterIndex(emptyList(), -1, "deleted", 1, 0) { true })
+    }
+
+    private fun resumeChapter(index: Int, id: String) = ChapterEntity(
+        id = id,
+        bookId = "reader-fixture",
+        chapterIndex = index,
+        title = id,
+        content = "正文",
+        originType = ChapterOriginType.ORIGINAL
+    )
+
     @Test fun illustrationRecognizesSfMarkupWithoutAcceptingUnsafeSchemes() {
         assertEquals("https://rss.sfacg.com/a.jpg", ReaderIllustration.parse("[img=700,875]http://rss.sfacg.com/a.jpg[/img]")?.url)
         assertNull(ReaderIllustration.parse("[img]file:///secret[/img]"))

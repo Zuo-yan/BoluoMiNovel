@@ -77,9 +77,7 @@ class ReaderViewModel @Inject constructor(
     val sfLoginPending = _sfLoginPending.asStateFlow()
 
     val bookId: String = savedStateHandle["bookId"] ?: ""
-    private val initialChapterIndex: Int = (savedStateHandle.get<Int>("chapter") ?: -1).let {
-        if (it >= 0) it else readingPreferencesRepository.getLastChapterIndex(bookId)
-    }
+    private val requestedChapterIndex: Int = savedStateHandle.get<Int>("chapter") ?: -1
 
     fun readPosition(chapterId: String): ReadingAnchor =
         readingPreferencesRepository.getChapterAnchor(chapterId)
@@ -93,7 +91,16 @@ class ReaderViewModel @Inject constructor(
     val book: StateFlow<BookEntity?> = bookRepository.observeBook(bookId)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private val _chapterIndex = MutableStateFlow(-1)
+    val chapterIndex: StateFlow<Int> = _chapterIndex.asStateFlow()
+
     val chapters: StateFlow<List<ChapterEntity>> = bookRepository.observeChapters(bookId)
+        .onEach { list ->
+            if (_chapterIndex.value == -1 && list.isNotEmpty()) {
+                val index = initialChapterIndex(list)
+                if (_chapterIndex.value == -1) _chapterIndex.value = index
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = bookRepository.observeBookmarks(bookId)
@@ -102,9 +109,6 @@ class ReaderViewModel @Inject constructor(
     val settings: StateFlow<ReadingSettings> = readingPreferencesRepository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ReadingSettings())
 
-    // 初始定位到上次阅读章节
-    private val _chapterIndex = MutableStateFlow(-1)
-    val chapterIndex: StateFlow<Int> = _chapterIndex.asStateFlow()
     private var lastViewedChapterId: String? = null
 
     val currentChapter: StateFlow<ChapterEntity?> =
@@ -365,9 +369,6 @@ class ReaderViewModel @Inject constructor(
                     }
                 }
         }
-        if (initialChapterIndex >= 0) {
-            _chapterIndex.value = initialChapterIndex
-        }
         // 仅当后台未在朗读其他书籍时，才自动同步书籍与章节上下文
         fun canBindTts(): Boolean {
             val playingBook = ttsPlayer.currentBookId.value
@@ -388,27 +389,11 @@ class ReaderViewModel @Inject constructor(
             }
         }.launchIn(viewModelScope)
 
-        // 初始章节：书籍加载后定位到上次阅读位置
         book.onEach { b ->
-            if (b != null) {
-                if (canBindTts()) {
-                    ttsPlayer.bindBookContext(bookId, b.title, chapters.value)
-                }
-                if (_chapterIndex.value == -1 && b.currentReadingChapterIndex >= 0) {
-                    _chapterIndex.value = b.currentReadingChapterIndex
-                }
+            if (b != null && canBindTts()) {
+                ttsPlayer.bindBookContext(bookId, b.title, chapters.value)
             }
         }.launchIn(viewModelScope)
-
-        // 若重新进入页面时后台正在朗读本书，无缝同步播放进度
-        if (ttsPlayer.currentBookId.value == bookId &&
-            (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value)
-        ) {
-            val playingIndex = ttsPlayer.currentChapterIndex.value
-            if (playingIndex >= 0) {
-                _chapterIndex.value = playingIndex
-            }
-        }
 
         // 观察全局 TtsPlayer 的书籍与章节索引变化（不向单例绑入短命 viewModelScope 回调），自动同步刷新阅读器当前章
         combine(
@@ -430,6 +415,24 @@ class ReaderViewModel @Inject constructor(
                 }
             }
             .launchIn(viewModelScope)
+    }
+
+    private suspend fun initialChapterIndex(chapters: List<ChapterEntity>): Int {
+        val playingIndex = ttsPlayer.currentChapterIndex.value
+        if (ttsPlayer.currentBookId.value == bookId && playingIndex in chapters.indices &&
+            (ttsPlayer.speaking.value || ttsPlayer.paused.value || ttsPlayer.isSwitchingChapter.value)
+        ) {
+            return playingIndex
+        }
+
+        return resolveResumeChapterIndex(
+            chapters = chapters,
+            requestedIndex = requestedChapterIndex,
+            savedChapterId = readingPreferencesRepository.getLastChapterId(bookId),
+            savedIndex = readingPreferencesRepository.getLastChapterIndex(bookId),
+            databaseIndex = (book.value ?: bookRepository.getBook(bookId))?.currentReadingChapterIndex ?: -1,
+            hasAnchor = readingPreferencesRepository::hasChapterAnchor
+        )
     }
 
     private val _targetPageOnChapterLoad = MutableStateFlow<Int?>(null)

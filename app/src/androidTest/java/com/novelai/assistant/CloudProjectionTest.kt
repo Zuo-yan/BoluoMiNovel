@@ -91,6 +91,7 @@ class CloudTestInstrumentation : Instrumentation() {
                 val portableChapter = cloudOriginalChapterId(cloudKey, 0)
                 check(other.chapterDao().getById("ai-chapter")!!.parentChapterId == portableChapter)
                 check(readOnB.getChapterAnchor(portableChapter) == ReadingAnchor(2, 3, 0))
+                check(readOnB.getLastChapterId(cloudKey) == portableChapter)
                 check(other.bookmarkDao().getByBook(cloudKey).single().chapterId == portableChapter)
                 check(other.creationProjectDao().getById("project")!!.linkedBookId == cloudKey)
                 check(other.chapterDao().getByBook(cloudKey).size == 1)
