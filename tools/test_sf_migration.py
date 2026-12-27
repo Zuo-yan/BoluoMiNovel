@@ -39,11 +39,31 @@ db.execute("INSERT INTO chapters VALUES ('cached', 'original', 2, '缓存章', '
 db.execute("INSERT INTO chapters VALUES ('pinned', 'original', 3, '下载章', '下载正文', 'ORIGINAL', NULL, NULL, 0, 100, '124', 0, 1, '')")
 dao = (root / "app/src/main/java/com/novelai/assistant/data/db/Daos.kt").read_text(encoding="utf-8")
 clear = re.search(r'@Query\("([^"\n]+)"\)\s+suspend fun clearReadingCache', dao).group(1)
+# The chapter schema was unchanged from 2 to 9. Run the production backfill
+# before exercising today's cache DAO against these migrated rows.
+def chapter_schema(version):
+    schema = json.loads((schemas / f"{version}.json").read_text(encoding="utf-8"))["database"]
+    return next(entity for entity in schema["entities"] if entity["tableName"] == "chapters")
+
+
+def kotlin_string(expression):
+    return "".join(re.findall(r'"([^"]*)"', expression))
+
+
+assert chapter_schema(2)["createSql"] == chapter_schema(9)["createSql"]
+blank_chars = kotlin_string(dao.split("const val BLANK_CHARACTERS =", 1)[1].split("\n\n", 1)[0])
+migration = source.split("val OFFLINE_COVERAGE_MIGRATION_9_10 =", 1)[1].split("\nval ", 1)[0]
+for expression in re.findall(r'db\.execSQL\((.*?)\)\s*\n', migration, re.DOTALL):
+    db.execute(kotlin_string(expression).replace("$BLANK_CHARACTERS", blank_chars))
+expected.execute(chapter_schema(10)["createSql"].replace("${TABLE_NAME}", "expected_chapters"))
+assert db.execute("PRAGMA table_info(chapters)").fetchall() == expected.execute("PRAGMA table_info(expected_chapters)").fetchall()
+assert db.execute("SELECT id FROM chapters WHERE hasRemoteText=1 ORDER BY id").fetchall() == [("cached",), ("pinned",)]
 db.execute(clear)
+assert db.execute("SELECT id FROM chapters WHERE hasRemoteText=1").fetchall() == [("pinned",)]
 assert db.execute("SELECT content FROM chapters WHERE id='cached'").fetchone()[0] == ""
 assert db.execute("SELECT content FROM chapters WHERE id='pinned'").fetchone()[0] == "下载正文"
 assert db.execute("SELECT content FROM chapters WHERE id='old-ch'").fetchone()[0] == "保留的正文"
-print("PASS: Room 1->2 schema, retained book/progress/favorite, failed-text cleanup, cache clear preserves downloads and local books")
+print("PASS: Room 1->2 and 9->10 chapter schemas, retained book/progress/favorite, failed-text cleanup, cache clear preserves downloads and local books")
 
 db5 = sqlite3.connect(":memory:")
 schema5 = json.loads((schemas / "5.json").read_text(encoding="utf-8"))["database"]
