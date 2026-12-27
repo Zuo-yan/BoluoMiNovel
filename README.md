@@ -5,7 +5,7 @@
   <img src="https://img.shields.io/badge/Based%20on-菠萝包轻小说-pink.svg?style=flat-square" alt="菠萝包轻小说" />
   <img src="https://img.shields.io/badge/AI-BYOK%20续写%20%26%20伴读-purple.svg?style=flat-square" alt="BYOK AI" />
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose%20%2B%20Material%203-blue.svg?style=flat-square" alt="Jetpack Compose" />
-  <img src="https://img.shields.io/badge/Latest-v1.7.2-success.svg?style=flat-square" alt="v1.7.2" />
+  <img src="https://img.shields.io/badge/Latest-v1.8.3-success.svg?style=flat-square" alt="v1.8.3" />
 </p>
 
 **菠萝蜜小说（BoluoMiNovel）** 是一款基于 **菠萝包轻小说** 设计的第三方 Android 阅读器。相比官方客户端，整体设计更偏向简洁、轻量和高性能，去除了开屏广告、推广模块与冗余视图；支持将菠萝包轻小说下载并导出到本地离线阅读，同时集成了基于 BYOK（自带 API Key）的 AI 续写与创作功能，可以在阅读时直接续写自己喜欢的小说或延伸平行剧情分支。
@@ -61,14 +61,20 @@
 
 ---
 
+## v1.8.3 更新
+
+- 在书架下载菜单中打开「离线检查」，查看已下载、临时缓存、免费缺章与 VIP 缺章。没有本机目录时可先获取目录，确认后再补下载免费缺章。
+- EPUB 导入保留混排段落和页眉中的章节标题。目录引用的章节文件缺失时会提示并取消导入。之前已漏掉的内容需要从原文件重新导入。
+- 调整目录顺序后优先按章节身份恢复阅读，兼容旧版进度。修复下载队列重新启动后被过期任务暂停、创作项目在新设备上恢复失败的问题。
+
 ## 下载与构建
 
 ### 直接安装 APK
-前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.7.2`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
+前往本仓库的 [**GitHub Releases**](https://github.com/Zuo-yan/BoluoMiNovel/releases) 下载最新 **`v1.8.3`** 正式签名版安装包。同签名覆盖安装会保留现有本地书籍、进度与配置。
 
 ### 本地源码构建
 
-> 构建需要 **JDK 17**，在 Windows 下建议显式指定 `JAVA_HOME`。
+> 构建建议使用 **JDK 17 或 21**，在 Windows 下建议显式指定 `JAVA_HOME`。
 
 ```powershell
 git clone https://github.com/Zuo-yan/BoluoMiNovel.git

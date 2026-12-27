@@ -26,6 +26,9 @@ import com.novelai.assistant.ui.theme.NovelColors
 internal fun SfOfflineCheckSheet(
     books: List<BookEntity>,
     coverage: Map<String, SfOfflineBookCoverage>?,
+    checkingCatalog: String?,
+    catalogErrors: Map<String, String>,
+    onCheckCatalog: (String) -> Unit,
     onDownload: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -55,7 +58,18 @@ internal fun SfOfflineCheckSheet(
                                 HorizontalDivider(color = primary.copy(alpha = 0.13f))
                                 Text(book.title, color = primary, fontWeight = FontWeight.SemiBold)
                                 if (entry == null) {
-                                    Text("暂无本机目录", color = secondary, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        catalogErrors[book.id] ?: "暂无本机目录",
+                                        color = secondary,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    TextButton(
+                                        enabled = checkingCatalog == null,
+                                        onClick = { onCheckCatalog(book.id) },
+                                        modifier = Modifier.align(Alignment.End)
+                                    ) {
+                                        Text(if (checkingCatalog == book.id) "正在获取目录…" else "获取目录并检查")
+                                    }
                                 } else {
                                     Text(
                                         "已下载 ${entry.downloaded} 章 · 临时缓存 ${entry.temporaryCached} 章",

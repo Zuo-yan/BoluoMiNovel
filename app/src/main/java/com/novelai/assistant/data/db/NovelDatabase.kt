@@ -68,7 +68,7 @@ class Converters {
         CloudBookIdentityRow::class,
         CloudStateRow::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -286,6 +286,20 @@ val CREATION_MEMORY_MIGRATION_8_9 = object : androidx.room.migration.Migration(8
         )
         db.execSQL(
             "ALTER TABLE creation_projects ADD COLUMN contextWindowMessages INTEGER NOT NULL DEFAULT 20"
+        )
+    }
+}
+
+val OFFLINE_COVERAGE_MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE chapters ADD COLUMN hasRemoteText INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            "UPDATE chapters SET hasRemoteText = 1 WHERE remoteId IS NOT NULL " +
+                "AND TRIM(content, $BLANK_CHARACTERS) != ''"
+        )
+        db.execSQL(
+            "CREATE INDEX index_chapters_offline ON chapters " +
+                "(bookId, remoteId, hasRemoteText, downloaded, isPaid)"
         )
     }
 }

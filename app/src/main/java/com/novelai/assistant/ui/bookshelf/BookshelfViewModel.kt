@@ -158,6 +158,27 @@ class BookshelfViewModel @Inject constructor(
 
     val sfUpdates: StateFlow<Map<String, ShelfUpdate>> = sfUpdateStore.updates
     val sfOfflineCoverage = sfLibrary.observeOfflineCoverage()
+    private val _checkingCatalog = MutableStateFlow<String?>(null)
+    val checkingCatalog = _checkingCatalog.asStateFlow()
+    private val _catalogErrors = MutableStateFlow<Map<String, String>>(emptyMap())
+    val catalogErrors = _catalogErrors.asStateFlow()
+
+    fun checkOfflineCatalog(bookId: String) {
+        if (!bookId.startsWith("sf:") || !_checkingCatalog.compareAndSet(null, bookId)) return
+        _catalogErrors.update { it - bookId }
+        viewModelScope.launch {
+            try {
+                sfLibrary.ensureLocalCatalog(bookId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _catalogErrors.update { it + (bookId to (e.message ?: "获取目录失败，请重试")) }
+            } finally {
+                _checkingCatalog.value = null
+            }
+        }
+    }
+
     val downloadQueue: StateFlow<SfDownloadQueueState> = sfDownloads.queue
     val safetyState: StateFlow<SfSafetyState> = sfSession.safety
 

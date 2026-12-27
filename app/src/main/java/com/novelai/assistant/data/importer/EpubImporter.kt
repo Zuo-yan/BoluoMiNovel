@@ -3,6 +3,9 @@ package com.novelai.assistant.data.importer
 import com.novelai.assistant.data.db.BookSourceType
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeVisitor
 import org.jsoup.parser.Parser
 import java.io.File
 import java.io.InputStream
@@ -70,33 +73,65 @@ class EpubImporter @Inject constructor() : BookImporter {
         val coverBytes = coverItem?.let { findEntry(zip, opfBaseDir, it.href) }
             ?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
 
-        val spineItems = elements.asSequence()
-            .filter { it.tag().localName() == "itemref" }
-            .mapNotNull { byId[it.attr("idref")] }
         val chapters = mutableListOf<ParsedChapter>()
-        for (item in spineItems) {
-            val entry = findEntry(zip, opfBaseDir, item.href) ?: continue
+        val missing = mutableListOf<String>()
+        for (ref in elements.filter { it.tag().localName() == "itemref" }) {
+            val id = ref.attr("idref")
+            val item = byId[id]
+            val entry = item?.let { findEntry(zip, opfBaseDir, it.href) }
+            if (item == null || entry == null) {
+                missing += item?.href ?: id.ifBlank { "无章节标识" }
+                continue
+            }
             if (!item.mediaType.contains("html", true) && !isHtmlPath(entry.name)) continue
             val doc = parseEntry(zip, entry, Parser.htmlParser())
-            doc.select("script,style,nav,header,footer").remove()
-            val docTitle = doc.selectFirst("h1,h2,h3")?.text()?.trim()
-                ?: doc.title().trim()
-            val paragraphs: List<String> = run {
-                val ps = doc.select("p")
-                if (ps.isNotEmpty()) ps.map { collapse(it.text()) }
-                else doc.body()?.text()?.split(Regex("(?<=[。！？!?])\\s*"))?.map { collapse(it) } ?: emptyList()
-            }.filter { it.isNotBlank() }
-            if (paragraphs.isEmpty()) continue
-            chapters.add(
-                ParsedChapter(
-                    title = docTitle.ifBlank { "第 ${chapters.size + 1} 节" },
-                    content = paragraphs.joinToString("\n\n")
-                )
-            )
+            doc.select("script,style,nav").remove()
+            val heading = doc.selectFirst("h1,h2,h3")
+            val docTitle = heading?.text().orEmpty().trim().ifBlank { doc.title().trim() }
+            heading?.remove()
+            doc.select("footer").remove()
+            val paragraphs = extractParagraphs(doc.body())
+            if (paragraphs.isEmpty()) {
+                // A title page, illustration or table of contents can lack body text.
+                if (heading?.hasText() != true && doc.selectFirst("img,svg,image") == null &&
+                    "nav" !in item.properties.split(WHITESPACE) && ref.attr("linear") != "no"
+                ) missing += docTitle.ifBlank { item.href }
+                continue
+            }
+            chapters += ParsedChapter(docTitle.ifBlank { "第 ${chapters.size + 1} 节" }, paragraphs.joinToString("\n\n"))
+        }
+        require(missing.isEmpty()) {
+            "EPUB 有 ${missing.size} 个章节文件缺失或无正文，未导入：" +
+                missing.joinToString("、", limit = 5, truncated = "…")
         }
 
         if (chapters.isEmpty()) return fallback(zip, fileName, title, author, coverBytes)
         return ParsedBook(title, author, coverBytes, chapters, sourceType(), fileName)
+    }
+
+    // Visit each text node once so nested blocks do not duplicate their descendants.
+    private fun extractParagraphs(body: Element): List<String> {
+        val paragraphs = mutableListOf<String>()
+        val line = StringBuilder()
+        fun flush() {
+            if (line.isEmpty()) return
+            collapse(line.toString()).takeIf { it.isNotBlank() }?.let(paragraphs::add)
+            line.clear()
+        }
+        body.traverse(object : NodeVisitor {
+            override fun head(node: Node, depth: Int) {
+                when {
+                    node is TextNode -> line.append(node.wholeText)
+                    node is Element && (node.isBlock || node.normalName() == "br") -> flush()
+                }
+            }
+
+            override fun tail(node: Node, depth: Int) {
+                if (node is Element && node.isBlock) flush()
+            }
+        })
+        flush()
+        return paragraphs
     }
 
     private fun fallback(

@@ -32,8 +32,11 @@ class CloudTestInstrumentation : Instrumentation() {
     override fun onStart() {
         val result = Bundle()
         try {
-            runBlocking { twoStoresRestorePortableRecordsAndPreserveLocalFiles(targetContext) }
-            result.putString("stream", "\nPASS two Android Room stores restored portable records and preserved local files\n")
+            runBlocking {
+                verifyOfflineCoverage(targetContext, context.assets)
+                twoStoresRestorePortableRecordsAndPreserveLocalFiles(targetContext)
+            }
+            result.putString("stream", "\nPASS offline coverage migration, cache and queue checks\nPASS two Android Room stores restored portable records and preserved local files\n")
             finish(Activity.RESULT_OK, result)
         } catch (failure: Throwable) {
             result.putString("stream", "\nFAIL ${failure.stackTraceToString()}\n")

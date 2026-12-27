@@ -175,12 +175,16 @@ class SfLibraryRepository @Inject constructor(
         db.chapterDao().observeOfflineBookCoverage(BookSourceType.BOLUOBAO)
             .map { coverage -> coverage.associateBy { it.bookId } }
 
-    suspend fun getMissingFreeChapterIds(bookId: String): List<String> {
+    suspend fun ensureLocalCatalog(bookId: String) {
         val chapters = db.chapterDao()
-        if (!chapters.hasRemoteChapters(bookId)) {
-            openBook(bookId.removePrefix("sf:"))
-        }
-        return chapters.getMissingFreeChapterIds(bookId)
+        if (chapters.hasRemoteChapters(bookId)) return
+        openBook(bookId.removePrefix("sf:"))
+        check(chapters.hasRemoteChapters(bookId)) { "未获取到章节目录，请稍后重试" }
+    }
+
+    suspend fun getMissingFreeChapterIds(bookId: String): List<String> {
+        ensureLocalCatalog(bookId)
+        return db.chapterDao().getMissingFreeChapterIds(bookId)
     }
 
     /** Refresh directory metadata, preserving cached text, downloads, AI chapters and local progress. */

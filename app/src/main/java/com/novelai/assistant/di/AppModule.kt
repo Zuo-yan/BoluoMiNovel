@@ -9,6 +9,7 @@ import com.novelai.assistant.data.cloud.CLOUD_MIGRATION_7_8
 import com.novelai.assistant.data.db.BookDao
 import com.novelai.assistant.data.db.BookmarkDao
 import com.novelai.assistant.data.db.CREATION_MEMORY_MIGRATION_8_9
+import com.novelai.assistant.data.db.OFFLINE_COVERAGE_MIGRATION_9_10
 import com.novelai.assistant.data.db.CategoryDao
 import com.novelai.assistant.data.db.ChapterDao
 import com.novelai.assistant.data.db.ChapterSummaryDao
@@ -80,7 +81,8 @@ object AppModule {
                 SF_MIGRATION_5_6,
                 SF_MIGRATION_6_7,
                 CLOUD_MIGRATION_7_8,
-                CREATION_MEMORY_MIGRATION_8_9
+                CREATION_MEMORY_MIGRATION_8_9,
+                OFFLINE_COVERAGE_MIGRATION_9_10
             )
             .build()
 

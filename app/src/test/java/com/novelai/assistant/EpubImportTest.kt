@@ -103,6 +103,47 @@ class EpubImportTest {
         assertArrayEquals("image data".encodeToByteArray(), imported.coverBytes)
     }
 
+    private fun sample(body: String, extra: String = "") = archiveOf(
+        "META-INF/container.xml" to container("book.opf"),
+        "book.opf" to """
+            <package><manifest>
+              <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>
+              <item id="b" href="missing.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="a"/>$extra</spine></package>
+        """.trimIndent(),
+        "a.xhtml" to "<html><body>$body</body></html>"
+    )
+
+    @Test fun mixedBlocksPreserveTextOrderAndHeading() = runBlocking {
+        val bytes = sample("<header><h1>开篇</h1></header><div>甲<p>乙<em>丙</em></p>丁<br/>戊</div><p>末</p>")
+        val chapter = EpubImporter().parse(bytes.inputStream(), "mixed.epub").chapters.single()
+        assertEquals("开篇", chapter.title)
+        assertEquals("甲\n\n乙丙\n\n丁\n\n戊\n\n末", chapter.content)
+    }
+
+    @Test fun titlePageDoesNotBlockValidChapters() = runBlocking {
+        val archive = archiveOf(
+            "META-INF/container.xml" to container("book.opf"),
+            "book.opf" to """
+                <package><manifest>
+                  <item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+                  <item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="cover"/><itemref idref="body"/></spine></package>
+            """.trimIndent(),
+            "cover.xhtml" to "<html><body><h1>封面</h1></body></html>",
+            "body.xhtml" to chapter("正文")
+        )
+        val imported = EpubImporter().parse(archive.inputStream(), "title.epub")
+        assertEquals("正文", imported.chapters.single().title)
+    }
+
+    @Test fun missingSpineFilesAndReferencesRejectPartialImport() = runBlocking {
+        val bytes = sample("<p>正文</p>", """<itemref idref="b"/><itemref idref="unknown"/>""")
+        val error = runCatching { EpubImporter().parse(bytes.inputStream(), "broken.epub") }.exceptionOrNull()
+        val message = error?.message.orEmpty()
+        org.junit.Assert.assertTrue(message, listOf("2", "missing.xhtml", "unknown").all { it in message })
+    }
+
     private fun container(path: String) =
         """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="$path"/></rootfiles></container>"""
 

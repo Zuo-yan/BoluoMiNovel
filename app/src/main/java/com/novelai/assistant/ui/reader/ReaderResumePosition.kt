@@ -22,7 +22,7 @@ internal fun resolveResumeChapterIndex(
         // Old preferences only saved an index. A newly inserted chapter can occupy
         // that index, while Room has already moved progress to the anchored chapter.
         if (legacyChapter != null &&
-            (databaseChapter == null || hasAnchor(legacyChapter.id) || !hasAnchor(databaseChapter.id))
+            (databaseChapter == null || !hasAnchor(databaseChapter.id))
         ) {
             return savedIndex
         }

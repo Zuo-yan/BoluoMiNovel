@@ -692,7 +692,12 @@ fun BookshelfScreen(
         val checkedBooks = remember(displayedBooks, visibleSfIds) {
             displayedBooks.filter { it.id in visibleSfIds }
         }
+        val checkingCatalog by viewModel.checkingCatalog.collectAsStateWithLifecycle()
+        val catalogErrors by viewModel.catalogErrors.collectAsStateWithLifecycle()
         SfOfflineCheckSheet(
+            checkingCatalog = checkingCatalog,
+            catalogErrors = catalogErrors,
+            onCheckCatalog = viewModel::checkOfflineCatalog,
             books = checkedBooks,
             coverage = coverage,
             onDownload = { bookId ->

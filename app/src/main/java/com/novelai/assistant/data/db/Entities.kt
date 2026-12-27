@@ -50,7 +50,13 @@ data class BookEntity(
     @androidx.room.ColumnInfo(defaultValue = "NULL") val bookshelfAddedAt: Long? = null
 )
 
-@Entity(tableName = "chapters")
+@Entity(
+    tableName = "chapters",
+    indices = [Index(
+        name = "index_chapters_offline",
+        value = ["bookId", "remoteId", "hasRemoteText", "downloaded", "isPaid"]
+    )]
+)
 data class ChapterEntity(
     @PrimaryKey val id: String,
     val bookId: String,
@@ -66,7 +72,11 @@ data class ChapterEntity(
     @androidx.room.ColumnInfo(defaultValue = "0") val isPaid: Boolean = false,
     @androidx.room.ColumnInfo(defaultValue = "0") val downloaded: Boolean = false,
     @androidx.room.ColumnInfo(defaultValue = "''") val fetchError: String = ""
-)
+) {
+    // Outside the constructor so copy(content = ...) recalculates the flag.
+    @androidx.room.ColumnInfo(defaultValue = "0")
+    var hasRemoteText: Boolean = remoteId != null && content.isNotBlank()
+}
 
 @Entity(tableName = "ai_chat_records")
 data class AiChatRecordEntity(

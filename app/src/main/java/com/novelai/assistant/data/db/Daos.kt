@@ -59,19 +59,21 @@ data class SfOfflineBookCoverage(
 }
 
 // Keep the cached-body check in sync with Kotlin's String.isNotBlank().
-private const val HAS_CHAPTER_TEXT =
-    "TRIM(c.content, CHAR(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196," +
-        "8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) != ''"
+internal const val BLANK_CHARACTERS =
+    "CHAR(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196," +
+        "8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
+
+private const val REMOTE_TEXT = "remoteId IS NOT NULL AND TRIM(:content, $BLANK_CHARACTERS) != ''"
 
 @Dao
 interface ChapterDao {
-    @Query("UPDATE chapters SET content = :content, fetchError = '', downloaded = CASE WHEN :pin THEN 1 ELSE downloaded END WHERE id = :id")
+    @Query("UPDATE chapters SET hasRemoteText = ($REMOTE_TEXT), content = :content, fetchError = '', downloaded = CASE WHEN :pin THEN 1 ELSE downloaded END WHERE id = :id")
     suspend fun cacheRemote(id: String, content: String, pin: Boolean)
 
     @Query("UPDATE chapters SET fetchError = :error WHERE id = :id")
     suspend fun setFetchError(id: String, error: String)
 
-    @Query("UPDATE chapters SET content = '', fetchError = '' WHERE remoteId IS NOT NULL AND downloaded = 0")
+    @Query("UPDATE chapters SET hasRemoteText = 0, content = '', fetchError = '' WHERE remoteId IS NOT NULL AND downloaded = 0")
     suspend fun clearReadingCache()
 
     @Query("SELECT COALESCE(SUM(length(CAST(content AS BLOB))), 0) FROM chapters WHERE remoteId IS NOT NULL AND downloaded = 0")
@@ -79,9 +81,9 @@ interface ChapterDao {
 
     @Query("""
         SELECT c.bookId, COUNT(*) AS total,
-            COUNT(CASE WHEN c.downloaded = 1 AND ($HAS_CHAPTER_TEXT) THEN 1 END) AS downloaded,
-            COUNT(CASE WHEN c.downloaded = 0 AND ($HAS_CHAPTER_TEXT) THEN 1 END) AS temporaryCached,
-            COUNT(CASE WHEN c.isPaid = 0 AND NOT ($HAS_CHAPTER_TEXT) THEN 1 END) AS missingFree
+            COUNT(CASE WHEN c.downloaded = 1 AND c.hasRemoteText = 1 THEN 1 END) AS downloaded,
+            COUNT(CASE WHEN c.downloaded = 0 AND c.hasRemoteText = 1 THEN 1 END) AS temporaryCached,
+            COUNT(CASE WHEN c.isPaid = 0 AND c.hasRemoteText = 0 THEN 1 END) AS missingFree
         FROM chapters c JOIN books b ON b.id = c.bookId
         WHERE b.inBookshelf = 1 AND b.sourceType = :source AND c.bookId LIKE 'sf:%' AND c.remoteId IS NOT NULL
         GROUP BY c.bookId
@@ -90,7 +92,7 @@ interface ChapterDao {
 
     @Query("""
         SELECT c.id FROM chapters c
-        WHERE c.bookId = :bookId AND c.remoteId IS NOT NULL AND c.isPaid = 0 AND NOT ($HAS_CHAPTER_TEXT)
+        WHERE c.bookId = :bookId AND c.remoteId IS NOT NULL AND c.isPaid = 0 AND c.hasRemoteText = 0
         ORDER BY c.chapterIndex ASC, c.id ASC
     """)
     suspend fun getMissingFreeChapterIds(bookId: String): List<String>
@@ -116,7 +118,7 @@ interface ChapterDao {
     @Update
     suspend fun update(chapter: ChapterEntity)
 
-    @Query("UPDATE chapters SET content = :content WHERE id = :id")
+    @Query("UPDATE chapters SET hasRemoteText = ($REMOTE_TEXT), content = :content WHERE id = :id")
     suspend fun updateContent(id: String, content: String)
 
     @Query("UPDATE chapters SET isFavorite = :favorite WHERE id = :id")

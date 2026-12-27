@@ -15,10 +15,12 @@ android {
         applicationId = "com.novelai.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 114
-        versionName = "1.8.2"
+        versionCode = 115
+        versionName = "1.8.3"
         testInstrumentationRunner = "com.novelai.assistant.CloudTestInstrumentation"
     }
+
+    sourceSets["androidTest"].assets.srcDir("schemas")
 
     buildTypes {
         release {

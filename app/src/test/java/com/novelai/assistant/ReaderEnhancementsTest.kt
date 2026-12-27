@@ -15,10 +15,11 @@ class ReaderEnhancementsTest {
         assertEquals(0, resolveResumeChapterIndex(chapters, 0, "last-read", 1, 1) { false })
     }
 
-    @Test fun legacyResumeUsesRelocatedDatabaseProgressWhenOldSlotHasNoAnchor() {
+    @Test fun legacyResumePrefersAnchoredDatabaseProgressEvenWhenBothSlotsHaveHistory() {
         val chapters = listOf("first", "new-branch", "last-read").mapIndexed(::resumeChapter)
         assertEquals(2, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { it == "last-read" })
-        assertEquals(1, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { true })
+        assertEquals(2, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { true })
+        assertEquals(1, resolveResumeChapterIndex(chapters, -1, null, 1, 2) { it == "new-branch" })
     }
 
     @Test fun resumeUsesDatabaseFallbackWhenSavedChapterWasDeleted() {
